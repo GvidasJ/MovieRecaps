@@ -3915,24 +3915,34 @@ def deliverables_check(ctx: Context) -> dict:
 
 
 def stage_captions(ctx: Context) -> None:
-    """captions.srt (captions.py): never fails the run -- a problem is a warning and a note in the report."""
+    """captions.srt (captions.py): never fails the run -- a problem is a warning and a note in the report. Each part
+    has a time limit (captions.PART_LIMIT_S, 24 Nov): one that runs too long stops with a warning, the edit goes on."""
     from . import captions
+    from .common import TooLong, time_limit
+    lim = captions.PART_LIMIT_S
     try:
-        ctx.captions = captions.run_captions(ctx)
-    except Exception as e:  # noqa: BLE001 - captions are an extra; the edit's deliverables stand on their own
+        with time_limit(lim["captions"], "the captions"):
+            ctx.captions = captions.run_captions(ctx)
+    except (Exception, TooLong) as e:  # noqa: BLE001 - captions are an extra: the edit stands on its own
         log.error("captions failed: %s\n%s", e, traceback.format_exc())
         ctx.captions = {"error": f"{type(e).__name__}: {e}"}
         ctx.warn(f"captions.srt not written: {type(e).__name__}: {e}")
     if ctx.captions.get("path"):
         ctx.paths["captions"] = ctx.captions["path"]
-        post_captions_step(ctx)
+        try:
+            with time_limit(lim["after-pass"], "the captions' after-pass"):
+                post_captions_step(ctx)
+        except TooLong as e:                    # the captions as the caption step wrote them
+            ctx.captions["post"] = {"error": str(e), "pairs": [], "retimed": []}
+            ctx.warn(f"captions: {e} -- the captions stay as written")
     if ctx.captions.get("placeholders") and bool(getattr(ctx.cfg, "action_captions", True)):
         # night 9: each *...* placeholder filled with a suggested action (a vision model on the frames the edit shows
         # there and the lines said around it, in your style; unsure: the placeholder stays) -- never fails the run
         from . import action_captions
         try:
-            action_captions.fill_run(ctx)
-        except Exception as e:  # noqa: BLE001 - the placeholders stay
+            with time_limit(lim["action captions"], "the action captions"):
+                action_captions.fill_run(ctx)
+        except (Exception, TooLong) as e:  # noqa: BLE001 - the placeholders stay
             log.error("action captions failed: %s\n%s", e, traceback.format_exc())
             ctx.captions["actions"] = {"error": f"{type(e).__name__}: {e}", "suggested": [], "kept": []}
             ctx.warn(f"no action suggested for the *...* placeholders ({type(e).__name__}: {e}) -- they stay")

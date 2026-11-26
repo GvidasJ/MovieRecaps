@@ -1018,3 +1018,45 @@ def stage_heartbeat(stage: str) -> Iterator[None]:
         hb.stop.set()
         hb.th.join(5.0)
         _STAGE[0], _STAGE_T0[0] = prev, prev_t0
+
+
+class TooLong(BaseException):
+    """Raised by :func:`time_limit` into a block that ran past its limit. A BaseException (like KeyboardInterrupt),
+    so the block's own ``except Exception`` does not swallow it and go on."""
+
+
+@contextlib.contextmanager
+def time_limit(seconds: float, what: str) -> Iterator[None]:
+    """24 Nov (The Funniest Note: S8 captions hung in a loop): the block stops with :class:`TooLong` when it runs
+    longer than ``seconds`` -- a watcher thread raises it in the thread running the block. Python code stops at
+    once; a call into C (a speech model on the GPU, ffmpeg) stops when it returns. The caller catches TooLong,
+    warns and goes on without that part."""
+    import ctypes
+    import threading
+    tid = threading.get_ident()
+    lock = threading.Lock()
+    state = {"done": False, "fired": False}
+
+    def fire() -> None:
+        with lock:
+            if state["done"]:
+                return
+            state["fired"] = True
+            ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(tid), ctypes.py_object(TooLong))
+
+    timer = threading.Timer(max(0.0, float(seconds)), fire)
+    timer.daemon = True
+    timer.name = f"match_cuts-time-limit {what}"
+    timer.start()
+    try:
+        yield
+    except TooLong as e:
+        if not state["fired"] or e.args:    # another limit's (a block inside this one): as it is
+            raise
+        raise TooLong(f"{what} took longer than {elapsed_str(seconds)} and was stopped") from None
+    finally:
+        with lock:
+            state["done"] = True
+            if state["fired"]:              # fired as the block ended: not raised yet -- taken back
+                ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(tid), None)
+        timer.cancel()

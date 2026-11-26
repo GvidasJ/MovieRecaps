@@ -43,6 +43,11 @@ PAUSE_S = 0.25             # a pause longer than this before the next word start
 SILENCE_S = 1.0            # more than this with no speech: a *...* placeholder
 INTERJECTION_PAUSE_S = 0.15  # an interjection followed by a pause (or punctuation) stands alone
 PLACEHOLDER = "*...*"
+# 24 Nov (The Funniest Note: S8 captions hung in the hard rules): the longest each part of the captions step may take
+# (seconds; normally seconds to a few minutes on the laptop) -- then it stops with a warning and the edit goes on
+# without it (pipeline.stage_captions: the whole step, its after-pass and the action captions too)
+PART_LIMIT_S = {"second model": 20 * 60, "glossary": 10 * 60, "recheck": 20 * 60, "rules": 3 * 60,
+                "captions": 45 * 60, "after-pass": 5 * 60, "action captions": 15 * 60}
 
 WEAK = frozenset("a an the to of and is are was were in on at for with my your our that it but so or as i".split())
 INTERJECTION_RE = re.compile(r"^(?:o+h+|ye+a+h*|yeah+|he+y+|no+|who+a+|woah+|o+k+a+y+|ok|so+r+r+y+|u+m+|a+m{2,})$")
@@ -1590,7 +1595,7 @@ def _time_new_words(y16: np.ndarray, words: list[Word], mine: set[tuple], warn: 
 
 def run_captions(ctx) -> dict:
     """Write ``<run folder>/2_captions.srt`` for a pipeline.Context (after the exports); returns the report data."""
-    from .common import dump_json, log
+    from .common import TooLong, dump_json, log, time_limit
     from .export_xml_edl import premiere_settings
     cfg = ctx.cfg
     requested = str(getattr(cfg, "captions", "auto") or "auto")
@@ -1730,50 +1735,54 @@ def run_captions(ctx) -> dict:
             mine = {_said_as(w) for w in words}          # the main model's own words (aligned already)
             if words and check_model.lower() not in ("", "none") and check_model != model:
                 try:                                 # the second-best model: where it hears otherwise, decided
-                    from . import caption_recheck as R2
-                    heard = transcribe.transcribe_words(y_in, transcribe.SR, check_model, language, ctx.cache, hints,
-                                                        aligned=False)
-                    said, again = R2.fill_skips(said, heard, y_in, transcribe.SR, lambda y: transcribe.transcribe_words(
-                        y, transcribe.SR, model, language, ctx.cache, ()))     # (no hints: they can make it skip)
-                    if again:                        # run 19: a stretch the main model skipped, heard again
-                        words = restore_times(said, held)
-                        mine = {_said_as(w) for w in words}
-                        res["heard_again"] = again
-                        log.info("captions: the %s model skipped %d stretch(es) the %s heard (%s): heard again "
-                                 "without the hints, %d word(s)", model, len(again), check_model,
-                                 ", ".join(f"{r['start']:.1f}-{r['end']:.1f} s" for r in again),
-                                 sum(r["heard_again"] for r in again))
-                    other = restore_times(heard, held)
-                    words, two, extra = R2.resolve_two(words, other, model, check_model,
-                                                       R2.clear_captions(spans, span_fps) if spans else None)
-                    res["second_opinion"] = dict(two, words=len(other),
-                                                 text=" ".join(w.raw or w.text for w in other))
-                    if spans:                    # "want to" heard, "WANNA" on screen: what was said
-                        words, res["spoken_forms"] = R2.screen_spoken_forms(words, R2.clear_captions(spans,
-                                                                                                    span_fps))
-                        try:                     # the screen's own words, where both models find them likelier
-                            pieces, source = (_raw_source(ctx, cl, rp, fps) if not voiceover else (None, None))
-                            words, res["screen_readings"] = R2.screen_readings(
-                                words, R2.screen_words(spans, span_fps), y16,
-                                [_judge(m, ctx.cache) for m in (check_model, model)],
-                                avoid=lambda a, b: any(st["a"] < b * float(fps) and st["b"] > a * float(fps)
-                                                       for st in ov), pieces=pieces, source=source,
-                                glossary=glossary_entries())
-                        except Exception as e:  # noqa: BLE001 - the words as heard
-                            warn(f"the screen's readings could not be scored ({type(e).__name__}: {e})")
-                except Exception as e:  # noqa: BLE001 - the main transcript alone
+                    with time_limit(PART_LIMIT_S["second model"], f"the second speech model ({check_model})"):
+                        from . import caption_recheck as R2
+                        heard = transcribe.transcribe_words(y_in, transcribe.SR, check_model, language, ctx.cache,
+                                                            hints, aligned=False)
+                        said, again = R2.fill_skips(said, heard, y_in, transcribe.SR,
+                                                    lambda y: transcribe.transcribe_words(
+                                                        y, transcribe.SR, model, language, ctx.cache, ()))
+                        # (no hints: they can make it skip)
+                        if again:                        # run 19: a stretch the main model skipped, heard again
+                            words = restore_times(said, held)
+                            mine = {_said_as(w) for w in words}
+                            res["heard_again"] = again
+                            log.info("captions: the %s model skipped %d stretch(es) the %s heard (%s): heard again "
+                                     "without the hints, %d word(s)", model, len(again), check_model,
+                                     ", ".join(f"{r['start']:.1f}-{r['end']:.1f} s" for r in again),
+                                     sum(r["heard_again"] for r in again))
+                        other = restore_times(heard, held)
+                        words, two, extra = R2.resolve_two(words, other, model, check_model,
+                                                           R2.clear_captions(spans, span_fps) if spans else None)
+                        res["second_opinion"] = dict(two, words=len(other),
+                                                     text=" ".join(w.raw or w.text for w in other))
+                        if spans:                    # "want to" heard, "WANNA" on screen: what was said
+                            words, res["spoken_forms"] = R2.screen_spoken_forms(words, R2.clear_captions(spans,
+                                                                                                        span_fps))
+                            try:                     # the screen's own words, where both models find them likelier
+                                pieces, source = (_raw_source(ctx, cl, rp, fps) if not voiceover else (None, None))
+                                words, res["screen_readings"] = R2.screen_readings(
+                                    words, R2.screen_words(spans, span_fps), y16,
+                                    [_judge(m, ctx.cache) for m in (check_model, model)],
+                                    avoid=lambda a, b: any(st["a"] < b * float(fps) and st["b"] > a * float(fps)
+                                                           for st in ov), pieces=pieces, source=source,
+                                    glossary=glossary_entries())
+                            except Exception as e:  # noqa: BLE001 - the words as heard
+                                warn(f"the screen's readings could not be scored ({type(e).__name__}: {e})")
+                except (Exception, TooLong) as e:  # noqa: BLE001 - the main transcript alone
                     warn(f"the second speech model ({check_model}) could not run: {type(e).__name__}: {e}")
             learned = glossary_entries()
             if words and learned:                # the words the user corrected before, where the audio fits
                 try:
-                    from . import caption_recheck as R2
-                    pieces, source = (_raw_source(ctx, cl, rp, fps) if not voiceover else (None, None))
-                    names = [m for m in dict.fromkeys((check_model, model)) if m and m.lower() != "none"]
-                    words, res["glossary_readings"] = R2.glossary_readings(
-                        words, learned, y16, [_judge(m, ctx.cache) for m in names],
-                        avoid=lambda a, b: any(st["a"] < b * float(fps) and st["b"] > a * float(fps) for st in ov),
-                        pieces=pieces, source=source)
-                except Exception as e:  # noqa: BLE001 - the words as heard
+                    with time_limit(PART_LIMIT_S["glossary"], "the check of the learned glossary"):
+                        from . import caption_recheck as R2
+                        pieces, source = (_raw_source(ctx, cl, rp, fps) if not voiceover else (None, None))
+                        names = [m for m in dict.fromkeys((check_model, model)) if m and m.lower() != "none"]
+                        words, res["glossary_readings"] = R2.glossary_readings(
+                            words, learned, y16, [_judge(m, ctx.cache) for m in names],
+                            avoid=lambda a, b: any(st["a"] < b * float(fps) and st["b"] > a * float(fps) for st in ov),
+                            pieces=pieces, source=source)
+                except (Exception, TooLong) as e:  # noqa: BLE001 - the words as heard
                     warn(f"the learned glossary could not be checked against the audio ({type(e).__name__}: {e})")
     res["transcriber"] = {"engine": "asr.py", "model": model, "words": len(words), "error": err, "hints": hints,
                           "runs": list(transcribe.LOG)}
@@ -1793,14 +1802,15 @@ def run_captions(ctx) -> dict:
                    _lazy_opinion(ctx, layout, comp_fps, rp, to_seq, fps, km) if requested == "voice" and not voiceover
                    else None)
         try:
-            words, res["recheck"] = R.recheck(
-                words, y16, pieces, source,
-                lambda y: transcribe.transcribe_words(y, transcribe.SR, rmodel, language, ctx.cache, hints),
-                captions=opinion, source_name=sname, edit_model=model, model=rmodel, extra=extra)
+            with time_limit(PART_LIMIT_S["recheck"], "the recheck of the unclear words"):
+                words, res["recheck"] = R.recheck(
+                    words, y16, pieces, source,
+                    lambda y: transcribe.transcribe_words(y, transcribe.SR, rmodel, language, ctx.cache, hints),
+                    captions=opinion, source_name=sname, edit_model=model, model=rmodel, extra=extra)
             log.info("captions: %d unclear words rechecked against the %s (%s), %d changed, %d still unclear",
                      res["recheck"]["rechecked"], sname, rmodel, res["recheck"]["changed"],
                      len(res["recheck"]["unclear"]))
-        except Exception as e:  # noqa: BLE001 - e.g. the bigger model could not be downloaded: the first transcript
+        except (Exception, TooLong) as e:  # noqa: BLE001 - e.g. the model could not be downloaded: the first transcript
             res["recheck"] = {"error": f"{type(e).__name__}: {e}", "model": rmodel, "source": sname}
             warn(f"unclear words not rechecked with {rmodel}: {type(e).__name__}: {e}")
 
@@ -1880,10 +1890,15 @@ def run_captions(ctx) -> dict:
         lex = caption_rules.lexicon()
         follow = mode == "competitor" and any(c.info.get("style") == "follow" for c in caps)
         rules_mode = "competitor" if (mode == "competitor" and (follow or not styled)) else "voice"
-        caps, res["rules"] = caption_rules.enforce(
-            caps, fps, rules_mode, words if heard_ok else None, lex, cuts=cuts, keep_groups=styled,
-            open_gaps=[(st["a"], st["b"]) for st in ov])
-        res["rules"]["allowlist"] = lex.allow_file
+        try:
+            with time_limit(PART_LIMIT_S["rules"], "the hard rules"):
+                caps, res["rules"] = caption_rules.enforce(
+                    caps, fps, rules_mode, words if heard_ok else None, lex, cuts=cuts, keep_groups=styled,
+                    open_gaps=[(st["a"], st["b"]) for st in ov])
+            res["rules"]["allowlist"] = lex.allow_file
+        except TooLong as e:                       # the captions as grouped, not checked by the hard rules
+            res["rules"] = {"error": str(e)}
+            warn(f"{e}: the captions are written without them -- look at them in Premiere")
         if mode == "competitor" and not heard_ok:
             res["notes"].append("no transcript: competitor captions are split only where their own text ends a "
                                 "sentence, and garbled readings are listed rather than replaced")

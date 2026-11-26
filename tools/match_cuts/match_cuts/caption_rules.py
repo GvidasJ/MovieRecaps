@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import difflib
 import gzip
-import itertools
+import math
 import re
 from dataclasses import dataclass, field
 from fractions import Fraction
@@ -530,24 +530,60 @@ def _sentence_cuts(c: Cap) -> tuple[list[int], list[int]]:
     return r1, r2
 
 
+SPLIT_BUDGET = 200_000    # rule 6: pieces tried for one caption at most -- then the best split found so far
+
+
 def _best_split(toks: Sequence[Tok]) -> list[int] | None:
-    """Rule 6: the fewest pieces of at most 20 characters and 4 words, fewest weak endings, then the most even."""
+    """Rule 6: the fewest pieces of at most 20 characters and 4 words, fewest weak endings, then the most even.
+
+    24 Nov (The Funniest Note, a 51-word competitor caption): this tried every way to cut the caption into 2 pieces,
+    then 3, ... -- about 10^11 ways before 13 pieces fit, so the edit hung in S8 captions. Now the fewest pieces is
+    counted first (each piece as long as it may be) and only splits into that many pieces are searched, in the same
+    order as before, a branch left as soon as it cannot beat the best split found: the same split as before."""
     n = len(toks)
-    for parts in range(2, n + 1):
-        best = None
-        for cuts in itertools.combinations(range(1, n), parts - 1):
-            bounds = (0,) + cuts + (n,)
-            pieces = [toks[a:b] for a, b in zip(bounds, bounds[1:])]
-            lens = [len(" ".join(t.text for t in p)) for p in pieces]
-            if any(ln > MAX_CHARS or len(p) > MAX_WORDS for ln, p in zip(lens, pieces)):
+    if n < 2:
+        return None
+    sizes = [len(t.text) for t in toks]
+    fits = [[False] * (n + 1) for _ in range(n)]       # fits[a][b]: toks[a:b] is one piece of the rule
+    for a in range(n):
+        ln = -1
+        for b in range(a + 1, min(n, a + MAX_WORDS) + 1):
+            ln += sizes[b - 1] + 1
+            if ln > MAX_CHARS:
+                break
+            fits[a][b] = True
+    fewest = [0] + [math.inf] * n                      # fewest[k]: the fewest pieces for the last k tokens
+    for k in range(1, n + 1):
+        a = n - k
+        fewest[k] = min((fewest[n - b] + 1 for b in range(a + 1, n + 1) if fits[a][b]), default=math.inf)
+    if fewest[n] == math.inf:
+        return None
+    parts = max(2, int(fewest[n]))
+    best: list = [None, None]                          # (score, cuts)
+    tried = [0]
+
+    def walk(a: int, left: int, weak: int, hi: int, lo: int, cuts: list[int]) -> None:
+        for b in range(a + 1, n + 1):
+            if not fits[a][b]:
+                break
+            if tried[0] >= SPLIT_BUDGET and best[0] is not None:
+                return
+            tried[0] += 1
+            last = left == 1
+            if last != (b == n) or (not last and not fewest[n - b] <= left - 1 <= n - b):
                 continue
-            weak = sum(1 for p in pieces[:-1] if len(p) > 1 and is_weak(p[-1].text))
-            score = (weak, max(lens) - min(lens))
-            if best is None or score < best[0]:
-                best = (score, list(cuts))
-        if best is not None:
-            return best[1]
-    return None
+            ln = len(" ".join(t.text for t in toks[a:b]))
+            w = weak + (1 if not last and b - a > 1 and is_weak(toks[b - 1].text) else 0)
+            h, l = max(hi, ln), min(lo, ln)
+            if best[0] is not None and (w, h - l) >= best[0]:
+                continue                               # weak endings and unevenness only grow from here
+            if last:
+                best[0], best[1] = (w, h - l), list(cuts)
+            else:
+                walk(b, left - 1, w, h, l, cuts + [b])
+
+    walk(0, parts, 0, -1, math.inf, [])
+    return best[1]
 
 
 def _too_long(c: Cap) -> bool:
