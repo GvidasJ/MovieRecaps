@@ -331,7 +331,7 @@ def _iso(s: str | None) -> datetime | None:
 
 
 def template_line(j: J.Job) -> str:
-    """The row's template line: 'Template: LouLaughs -- "my title" (+ watermark) -- 42 % the same words ...'."""
+    """The row's template line: 'Template: LeoKnowsYou -- "my title" (+ watermark) -- 42 % the same words ...'."""
     if not j.channel:
         return "Template: default (templates\\default.png), no watermark"
     if j.title:

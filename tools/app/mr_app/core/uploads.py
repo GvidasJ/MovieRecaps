@@ -172,7 +172,7 @@ class CheckResult:
 # ---------------------------------------------------------------------------------------------------------------------
 
 def shorts_tab(link: str, handle: str = "") -> str:
-    """A channel's link -> its Shorts tab: 'https://www.youtube.com/@LouLaughs' -> '.../@LouLaughs/shorts' (a link to
+    """A channel's link -> its Shorts tab: 'https://www.youtube.com/@LeoKnowsYou' -> '.../@LeoKnowsYou/shorts' (a link to
     another tab -- /videos, /featured ... -- goes to /shorts; no link: from the @handle)."""
     u = (link or "").strip()
     if not u and handle:
@@ -202,7 +202,7 @@ def channel_tabs(root: str | os.PathLike | None = None) -> list[tuple[str, str]]
 
 
 def handle_of(url: str) -> str:
-    """'https://www.youtube.com/@LouLaughs/shorts' -> 'LouLaughs' ('' when the link has no @handle)."""
+    """'https://www.youtube.com/@LeoKnowsYou/shorts' -> 'LeoKnowsYou' ('' when the link has no @handle)."""
     m = re.search(r"/@([^/?#]+)", url or "")
     return m.group(1) if m else ""
 

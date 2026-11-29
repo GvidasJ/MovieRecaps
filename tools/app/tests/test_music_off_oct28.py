@@ -14,5 +14,5 @@ from mr_app.core import run as R  # noqa: E402
 
 def test_no_song_by_default(monkeypatch):
     monkeypatch.delenv("MOVIERECAPS_MUSIC", raising=False)
-    for ch in ("SceneProof", "MikeMemesYou", "Flick707", "LouLaughs"):
+    for ch in ("SceneProof", "MikeMemesYou", "Flick707", "LouLaughs", "LeoKnowsYou"):
         assert R.channel_music(SimpleNamespace(channel=ch)) == []

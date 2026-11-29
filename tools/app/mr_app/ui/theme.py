@@ -32,7 +32,8 @@ BLUE = "#5b9cf5"                # --info: running
 BLUE_SOFT = "#121c2c"
 BLUE_LINE = "#22406b"
 RED_LINE = "#5a2326"
-LOU = "#f0a84a"                 # the channels' dots
+LEO = "#f0a84a"                 # the channels' dots (29 Nov: LeoKnowsYou took LouLaughs' amber)
+LOU = LEO                       # the old name, still used for the board's pin star
 MIKE = "#e5484d"
 FLICK = "#a78bfa"
 SCENE = "#1d9bf0"               # SceneProof (night 15): its verified badge's blue
@@ -53,8 +54,9 @@ GRID_COLOUR = "#1b1b1b"
 MIKECUTS = "#2dd4bf"             # 30 Oct: every channel its own colour (MikeCuts was red like MikeMemesYou): teal
 DANCUTS = "#f472b6"              # ... DanCuts: pink
 TOMSCUTS = "#fb923c"             # 17 Nov: TOMSCUTS (The Office): orange
-CHANNEL_COLOURS = {"LouLaughs": LOU, "MikeMemesYou": MIKE, "SceneProof": SCENE,         # 31 Oct: Flick707 gone
-                   "MikeCuts": MIKECUTS, "DanCuts": DANCUTS, "TOMSCUTS": TOMSCUTS}
+CHANNEL_COLOURS = {"LeoKnowsYou": LEO, "MikeMemesYou": MIKE, "SceneProof": SCENE,       # 31 Oct: Flick707 gone
+                   "MikeCuts": MIKECUTS, "DanCuts": DANCUTS, "TOMSCUTS": TOMSCUTS}      # 29 Nov: LouLaughs -> LeoKnowsYou
+OLD_CHANNEL_COLOURS = {"LouLaughs": LOU}   # 29 Nov: removed channels -- only so their old projects keep their dot
 
 # a result word -> its pill: (text colour, background, border)
 PILLS = {
@@ -143,7 +145,7 @@ def mono_fonts() -> None:
 
 CHANNEL_NOTES = {"MikeCuts": "It's Sunny", "DanCuts": "Key & Peele", "TOMSCUTS": "The Office",
                  "MikeMemesYou": "Random Memes",
-                 "LouLaughs": "Random Memes", "SceneProof": "Random Memes"}   # 31 Oct: what each channel posts
+                 "LeoKnowsYou": "Random Memes", "SceneProof": "Random Memes"}   # 31 Oct: what each channel posts
 
 
 def channel_note(name: str | None) -> str:
@@ -158,7 +160,7 @@ def channel_colour(name: str | None) -> str:
     """A channel's dot colour (red for one the app does not know)."""
     if not name:
         return DIM
-    for k, c in CHANNEL_COLOURS.items():
+    for k, c in (CHANNEL_COLOURS | OLD_CHANNEL_COLOURS).items():
         if k.lower() == str(name).lower():
             return c
     return RED

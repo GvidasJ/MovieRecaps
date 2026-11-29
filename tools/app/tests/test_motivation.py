@@ -13,8 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from mr_app.core import motivation as M   # noqa: E402
 
-LOU, MIKE, FLICK = "LouLaughs", "MikeMemesYou", "Flick707"
-# 18 Nov: Flick707 was removed on 31 Oct (your call, c93409c) -- the known channels are LouLaughs, MikeMemesYou,
+LOU, MIKE, FLICK = "LeoKnowsYou", "MikeMemesYou", "Flick707"      # 29 Nov: LouLaughs -> LeoKnowsYou (LOU: the first)
+# 18 Nov: Flick707 was removed on 31 Oct (your call, c93409c) -- the known channels are LeoKnowsYou, MikeMemesYou,
 # MikeCuts, DanCuts (motivation.CHANNEL_ORDER); Flick707 is now "any other channel": after them, by name
 MIKECUTS, DAN = "MikeCuts", "DanCuts"
 NOW = datetime(2026, 10, 18, 14, 30)                    # a Sunday
@@ -37,8 +37,8 @@ def sep(d, h=12, ch=LOU):
 # ---------------------------------------------------------------------------------------------------------------------
 
 def test_short_names_and_the_channel_order():
-    assert [M.short_name(c) for c in (LOU, MIKE, FLICK, "OtherOne", "loulaughs", "")] == \
-        ["Lou", "Mike", "Flick707", "OtherOne", "Lou", "no channel"]
+    assert [M.short_name(c) for c in (LOU, MIKE, FLICK, "OtherOne", "leoknowsyou", "")] == \
+        ["Leo", "Mike", "Flick707", "OtherOne", "Leo", "no channel"]
     # 18 Nov: the four known channels first, in their order; then the others by name (Flick707 is one of them now)
     assert M.channel_order(["Zeta", FLICK, "alpha", MIKE, LOU, FLICK]) == [LOU, MIKE, "alpha", FLICK, "Zeta"]
     assert M.channel_order([DAN, "Zeta", MIKECUTS, "dancuts", MIKE, LOU]) == [LOU, MIKE, MIKECUTS, DAN, "Zeta"]
@@ -55,7 +55,7 @@ def test_today_as_in_the_mockup():
     assert (t.count, t.goal, t.left, t.hit) == (4, 6, 2, False)
     assert t.segments == [LOU, MIKE, FLICK, LOU]                         # in upload order
     assert t.text == "2 more to hit today's goal"
-    assert t.split == "2 Lou · 1 Mike · 1 Flick707"
+    assert t.split == "2 Leo · 1 Mike · 1 Flick707"
     assert t.split_counts == [(LOU, 2), (MIKE, 1), (FLICK, 1)]
 
 

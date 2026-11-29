@@ -228,7 +228,7 @@ and the channel's colour; search by title or channel.
 ## Each step on its own (`steps.py`)
 
 ```
-.venv\Scripts\python tools\app\steps.py new COMPETITOR_LINK RAW_LINK_OR_FILE --channel LouLaughs --title "..." [--edit]
+.venv\Scripts\python tools\app\steps.py new COMPETITOR_LINK RAW_LINK_OR_FILE --channel LeoKnowsYou --title "..." [--edit]
 .venv\Scripts\python tools\app\steps.py download PROJECT
 .venv\Scripts\python tools\app\steps.py convert PROJECT              (or: convert VIDEO ... [--keep-original])
 .venv\Scripts\python tools\app\steps.py titlecheck PROJECT [--title "..."]

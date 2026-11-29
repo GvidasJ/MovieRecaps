@@ -40,7 +40,7 @@ def test_the_command_gets_the_template_and_the_watermark_only_with_a_channel(tmp
     base = R.command(Path("py"), Path("c.mp4"), Path("r.mp4"), tmp_path / "run", tmp_path / "w", True, 100.0)
     assert "--frame" not in base and "--watermark" not in base          # as before night 10: the default frame
     cmd = R.command(Path("py"), Path("c.mp4"), Path("r.mp4"), tmp_path / "run", tmp_path / "w", True, 125.0,
-                    tmp_path / "template.png", Path("assets/channels/LouLaughs/watermark.png"))
+                    tmp_path / "template.png", Path("assets/channels/LeoKnowsYou/watermark.png"))
     assert cmd[:len(base) - 1] == base[:-1] and cmd[cmd.index("--speed") + 1] == "125"
     assert cmd[cmd.index("--frame") + 1] == str(tmp_path / "template.png")
     assert cmd[cmd.index("--watermark") + 1].endswith("watermark.png")

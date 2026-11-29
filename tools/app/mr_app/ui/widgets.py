@@ -354,7 +354,7 @@ class Square(QWidget):
 
 
 def channel_chip(name: str, size: int = 12, colour: str = theme.MUTED) -> QWidget:
-    """'● LouLaughs' in the channel's colour dot."""
+    """'● LeoKnowsYou' in the channel's colour dot."""
     w = QWidget()
     w.setObjectName("Transparent")
     lay = QHBoxLayout(w)

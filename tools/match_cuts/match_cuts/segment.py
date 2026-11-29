@@ -86,6 +86,20 @@ __all__ = ["build_segments", "segment_constraints", "scenedetect_changes", "plot
 
 _TIE = ps.TIE_SLACK
 _TAU = ps.TAU
+
+
+def _cover_counts(a: np.ndarray, b: np.ndarray, x: np.ndarray) -> np.ndarray:
+    """For every point x[i]: how many intervals [a[j], b[j]] hold it -- exactly
+    ``((a[None, :] <= x[:, None]) & (x[:, None] <= b[None, :])).sum(axis=1)``, but from two sorted lists instead of
+    that len(x) x len(a) table. 26 Nov (The Funniest Names In Key and Peele: S5.4-S6 ran over an hour instead of
+    1.5 min): _Solver.try_u built the table for every range the DP tried; on a 46 s shot with no cut it held up to
+    3000 x 1000 cells, hundreds of thousands of times. Here: #(a <= x) - #(b < x) over the non-empty intervals
+    (an empty or NaN interval holds no point; a NaN point is in none -- as the table)."""
+    ok = a <= b
+    sa, sb = np.sort(a[ok]), np.sort(b[ok])
+    cnt = np.searchsorted(sa, x, side="right") - np.searchsorted(sb, x, side="left")
+    cnt[np.isnan(x)] = 0
+    return cnt
 # a free run shorter than this proves no speed of its own: the phase breaks of the dominant speed / 1.0 inside it
 # stay DP candidates (a 1.0 stretch and a 2-frame freeze after it -- three identical competitor frames -- are one
 # exact 0.6x free run of 7 frames; where the greedy tiling happens to start decides whether it shows)
@@ -481,12 +495,11 @@ class _Solver:
         Ld, Ud = L[di], U[di]
         cx = np.concatenate([[(lh + uh) / 2.0], np.clip((Ld + Ud) / 2.0, lh, uh), np.clip(Ld, lh, uh),
                              np.clip(Ud, lh, uh)])
-        sat = (Ld[None, :] - _TAU <= cx[:, None]) & (cx[:, None] <= Ud[None, :] + _TAU)
-        cnt = sat.sum(axis=1)
+        cnt = _cover_counts(Ld - _TAU, Ud + _TAU, cx)
         best = np.nonzero(cnt == cnt.max())[0]
         centre = (lh + uh) / 2.0
         bi = int(best[np.argmin(np.abs(cx[best] - centre))])
-        viol = di[~sat[bi]]
+        viol = di[~((Ld - _TAU <= cx[bi]) & (cx[bi] <= Ud + _TAU))]
         if viol.size:
             sv = np.sort(viol)
             brk = np.nonzero(np.diff(sv) > 1)[0]
@@ -522,7 +535,7 @@ class _Solver:
     # -- full cost evaluation -----------------------------------------------------------------------
     def fit(self, ks: np.ndarray, lo: np.ndarray, hi: np.ndarray, comp_in: int, droppable: np.ndarray,
             span: tuple[int, int], track: int, flip: bool, fixed_v: float | None = None,
-            max_run: int = 1, pen: Any = _AUTO, bound: float = math.inf) -> Any:
+            max_run: int = 1, pen: Any = _AUTO, bound: float = math.inf, ranges: Any = None) -> Any:
         """Cheapest explanation of the constraint frames ks by one linear time map (or None when no line
         explains them). ``pen``: the data-term penalty pairs when the caller already has them (default:
         computed here). ``bound``: the DP only needs explanations costing <= bound; when the frames are
@@ -615,7 +628,7 @@ class _Solver:
         if fixed_v is None and n >= 2 and (best is None or best[0][0] > self.l_uns + 1e-9) and \
                 not (feasible and self.l_uns > bound + 1e-9) and \
                 not (best is not None and self._within_snap_tol(best[1], ks, plo, phi)):
-            un = self._unsnapped(ks, lo, hi, plo, phi, comp_in, droppable, v_ols_, evaluate, bound)
+            un = self._unsnapped(ks, lo, hi, plo, phi, comp_in, droppable, v_ols_, evaluate, bound, ranges)
             if un is not None:
                 feasible = True
                 v, (total, data, drops) = un
@@ -650,9 +663,20 @@ class _Solver:
         vl = float((x * (y - y.mean())).sum()) / sxx / self.ratio
         return abs(vl - v) <= float(_cfg(self.cfg, "speed_snap_tol", 0.003)) * abs(v)
 
-    def _unsnapped(self, ks, lo, hi, plo, phi, comp_in, droppable, v_ols_, evaluate, bound=math.inf):
-        """(v, evaluate(v)) of the unsnapped explanation (total inf: feasible but above bound), or None."""
-        vr = ps.feasible_speed_range(ks, lo, hi, comp_in, self.cf, self.rf)
+    def _unsnapped(self, ks, lo, hi, plo, phi, comp_in, droppable, v_ols_, evaluate, bound=math.inf,
+                   ranges=None):
+        """(v, evaluate(v)) of the unsnapped explanation (total inf: feasible but above bound), or None.
+        ``ranges``: phase_solve.SpeedRanges of (F.lo, F.hi) and of the pristine ranges over the whole timeline
+        (the DP's eval_range, where ks is the contiguous range comp_in .. comp_in + n - 1): the same speed ranges,
+        faster (26 Nov)."""
+        q, p = int(comp_in), int(comp_in) + int(ks.size)
+        if ranges is not None and not (ks.size and int(ks[0]) == q and int(ks[-1]) == p - 1
+                                       and ranges[0].covers(q, p) and ranges[1].covers(q, p)):
+            ranges = None
+        if ranges is not None:
+            vr = ranges[0].speed_range(q, p)
+        else:
+            vr = ps.feasible_speed_range(ks, lo, hi, comp_in, self.cf, self.rf)
         if vr is None and droppable.any():
             keep = ~droppable
             if keep.sum() >= 1:
@@ -662,8 +686,12 @@ class _Solver:
         v_ols = v_ols_()
         vo = v_ols if math.isfinite(v_ols) else (vr[0] + vr[1]) / 2.0
         tries = []
-        ex = ps.feasible_speed_range(ks, plo, phi, comp_in, self.cf, self.rf) \
-            if bool(np.any((plo > lo) | (phi < hi))) else vr
+        if not bool(np.any((plo > lo) | (phi < hi))):
+            ex = vr
+        elif ranges is not None:
+            ex = ranges[1].speed_range(q, p)
+        else:
+            ex = ps.feasible_speed_range(ks, plo, phi, comp_in, self.cf, self.rf)
         if ex is not None and ex[0] <= vr[1] and ex[1] >= vr[0]:
             e0, e1 = max(ex[0], vr[0]), min(ex[1], vr[1])
             tries.append(float(min(max(vo, e0), e1)))
@@ -1041,6 +1069,7 @@ class _Builder:
             self.box_r = math.hypot(cw, ch) / 2.0
         self.ts = int(_cfg(cfg, "transition_search", 20))
         self._gpen: Any = None          # data-term pairs over the whole timeline (per DP pass)
+        self._speed_ranges: Any = None  # 26 Nov: phase_solve.SpeedRanges during dp_run (see there)
         self._init_periods(layout, cw, ch)
 
     # ---------------------------------------------------------------------------------------------
@@ -1150,14 +1179,23 @@ class _Builder:
     def static_floor(self, a: int, b: int) -> float | None:
         """The competitor's own noise floor near [a, b): median aligned mean |diff| of its REPEAT pairs (pulldown
         duplicates, refine's temporal labels) -- up to 16 nearest within 150 frames. None without repeat pairs."""
-        reps = [int(k) for k in np.flatnonzero(self.F.pair_label == 1)]
-        if not reps:
+        # 26 Nov: the repeat pairs found once, the floor kept per a + b (it depends on the middle only; F.pair_label
+        # is segment's own copy, never changed) -- the DP asks for it for every range it tries
+        cache = self.__dict__.setdefault("_floor_cache", {})
+        if a + b in cache:
+            return cache[a + b]
+        reps = self.__dict__.get("_reps")
+        if reps is None:
+            reps = self._reps = np.flatnonzero(self.F.pair_label == 1).astype(np.int64)
+        if not reps.size:
             return None
         mid = 0.5 * (a + b)
-        near = sorted((k for k in reps if abs(k - mid) <= 150), key=lambda k: (abs(k - mid), k))[:16]
+        near = [int(k) for k in reps[np.abs(reps - mid) <= 150]]
+        near = sorted(near, key=lambda k: (abs(k - mid), k))[:16]
         vals = [self.pair_mad(k) for k in near]
         vals = [v for v in vals if math.isfinite(v)]
-        return float(np.median(vals)) if vals else None
+        cache[a + b] = res = float(np.median(vals)) if vals else None
+        return res
 
     def static(self, a: int, b: int) -> bool:
         """Is the competitor static over [a, b) -- may [a, b) be a freeze (FX-08)? Every aligned pair (k, k+1) inside
@@ -1652,7 +1690,7 @@ class _Builder:
             dm[0] = False
             dm[-1] = False
         m = self.S.fit(ks, lo, hi, q, dm, (q, p), tr, bool(self.F.flip[q]), pen=self._range_penalties(q, p),
-                       bound=bound)
+                       bound=bound, ranges=self._speed_ranges)
         if m is not _PRUNED:
             self.S._cache[key] = m
         return m
@@ -1691,6 +1729,18 @@ class _Builder:
         return self.S.l_cut + (float(_cfg(self.cfg, "lambda_repeat_cut", 1.0)) if self.F.repeat_pair(c) else 0.0)
 
     def dp_run(self, r0: int, r1: int) -> list[_Seg]:
+        # 26 Nov: the speed ranges of the DP's [q, p) from running pair extremes (phase_solve.SpeedRanges);
+        # F.lo / F.hi do not change during a DP pass
+        F = self.F
+        plo_g, phi_g = F.pristine(np.arange(self.n, dtype=np.int64), F.lo.astype(np.int64), F.hi.astype(np.int64))
+        self._speed_ranges = (ps.SpeedRanges(F.lo, F.hi, self.cf, self.rf),
+                              ps.SpeedRanges(plo_g, phi_g, self.cf, self.rf))
+        try:
+            return self._dp_run(r0, r1)
+        finally:
+            self._speed_ranges = None
+
+    def _dp_run(self, r0: int, r1: int) -> list[_Seg]:
         P = self.candidates(r0, r1)
         max_fail = int(_cfg(self.cfg, "dp_max_consecutive_fail", 6))
         # best[p] = (cost, q, model, number of segments); equal costs (1e-9) -> fewer segments (a constant

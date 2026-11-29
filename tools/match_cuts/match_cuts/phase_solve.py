@@ -185,6 +185,58 @@ def feasible_speed_range(ks: Sequence[int], lo: Sequence[int], hi: Sequence[int]
     return umin / r, umax / r
 
 
+class SpeedRanges:
+    """``feasible_speed_range(arange(q, p), lo[q:p], hi[q:p], q, ...)`` of contiguous comp-frame ranges [q, p) of
+    one constraint timeline (``lo[k]``, ``hi[k]`` for every comp frame k), answered from running pair extremes.
+
+    26 Nov (The Funniest Names In Key and Peele: S5.4-S6 ran over an hour instead of 1.5 min): the segment DP asks
+    for every range [q, p) of a run -- p fixed, q moving left -- and each answer checked every pair of frames again
+    (O(n^2) each, O(n^4) for a 46 s shot without a cut). The answer is only the max / min of the pairs' bounds
+    (_u_range_exact); max and min are exact in any order, so here each step adds the pairs of its new frames only.
+    The numbers are the same as _u_range_exact's to the last bit (the frame numbers are integers, exact in float64
+    whatever the base _prep subtracts). Above 1500 frames feasible_speed_range itself solves the same LP with HiGHS
+    (equal within that solver's tolerance); here it stays exact at any length."""
+
+    def __init__(self, lo: Sequence[int], hi: Sequence[int], comp_fps: Any, raw_fps: Any,
+                 v_bounds: tuple[float, float] = (-8, 8), tau: float = TAU, chunk: int = 256):
+        self.lo_i = np.asarray(lo, dtype=np.int64).ravel()
+        self.hi_i = np.asarray(hi, dtype=np.int64).ravel()
+        self.lo, self.hi = self.lo_i.astype(np.float64), self.hi_i.astype(np.float64)
+        self.r = _ratio(comp_fps, raw_fps)
+        self.ub = (float(v_bounds[0]) * self.r, float(v_bounds[1]) * self.r)
+        self.tau, self.chunk = float(tau), int(chunk)
+        self.p = self.q = -1
+        self.dn_max, self.up_min = -math.inf, math.inf
+
+    def covers(self, q: int, p: int) -> bool:
+        """May [q, p) be answered here (else feasible_speed_range: it also raises on bad input as before)?"""
+        q, p = int(q), int(p)
+        return 0 <= q < p <= self.lo.size and not bool(np.any(self.hi_i[q:p] < self.lo_i[q:p]))
+
+    def speed_range(self, q: int, p: int) -> tuple[float, float] | None:
+        q, p = int(q), int(p)
+        if p != self.p or q > self.q:                    # another end, or q moved right: start again
+            self.p, self.q = p, p
+            self.dn_max, self.up_min = -math.inf, math.inf
+        lo, hi, tau = self.lo, self.hi, self.tau
+        for i0 in range(q, self.q, self.chunk):          # rows a = the new frames, cols b = every frame up to p
+            i1 = min(self.q, i0 + self.chunk)
+            D = np.arange(i0, p, dtype=np.float64)[None, :] - np.arange(i0, i1, dtype=np.float64)[:, None]
+            la, ha = lo[i0:i1, None], hi[i0:i1, None]
+            pos = D > 0
+            if pos.any():
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    up = np.where(pos, (hi[None, i0:p] + 1.0 - la + 2 * tau) / D, np.inf)
+                    dn = np.where(pos, (lo[None, i0:p] - ha - 1.0 - 2 * tau) / D, -np.inf)
+                self.up_min = min(self.up_min, float(up.min()))
+                self.dn_max = max(self.dn_max, float(dn.max()))
+        self.q = min(self.q, q)
+        umin, umax = max(self.ub[0], self.dn_max), min(self.ub[1], self.up_min)
+        if umin > umax + 1e-12:
+            return None
+        return umin / self.r, umax / self.r
+
+
 def is_feasible(ks: Sequence[int], lo: Sequence[int], hi: Sequence[int], comp_in: int, comp_fps: Any,
                 raw_fps: Any, v: float | None = None, tau: float = TAU) -> bool:
     """True when some raw_in (and, if v is None, some speed in (-8, 8)) explains every frame

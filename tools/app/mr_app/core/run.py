@@ -256,6 +256,38 @@ class JobRun:
         if self.proc is not None and self.proc.poll() is None:
             kill_tree(self.proc.pid)
 
+    def _stop_if_too_long(self) -> None:
+        """26 Nov (Deciding the cuts ran over an hour and the queue waited): the run's stage passed its time limit
+        (match_cuts.stage_limits, written by the tool in extras\\stage.json) by APP_GRACE_S and the tool did not
+        stop it itself (stuck where even its own watcher cannot run) -- the whole process tree is stopped here, the
+        reason goes in its log ("this step took too long: <the step>") and the queue goes on."""
+        now = time.time()
+        if now - getattr(self, "_limit_checked", 0.0) < 30.0 or getattr(self, "too_long", ""):
+            return
+        self._limit_checked = now
+        try:
+            from match_cuts import run_folders, stage_limits as SL
+            extras = self.run_dir / run_folders.EXTRAS
+            st = SL.read_state(extras)
+            if not st or float(st.get("started") or 0.0) < self.t0 - 5.0 or not SL.overdue(st, SL.APP_GRACE_S, now):
+                return
+            msg = str(st.get("message") or f"{SL.WORDS}: {st.get('stage')}")
+            self.too_long = msg
+            if self.proc is not None and self.proc.poll() is None:
+                kill_tree(self.proc.pid)
+            with open(extras / "match_cuts.log", "a", encoding="utf-8") as f:
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} ERROR match_cuts {msg} -- the app stopped the run "
+                        f"(the tool did not stop it itself)\n")
+        except Exception:  # noqa: BLE001 - a check, never a stop of the queue itself
+            pass
+
+    def too_long_result(self, code: int | None, stderr: str) -> tuple[int | None, str]:
+        """A run _stop_if_too_long stopped: its exit code as a stop (taskkill's 1 would read as a run that reached its
+        end) and why, as the tool says it ("match_cuts: ERROR: this step took too long: ...")."""
+        if not getattr(self, "too_long", ""):
+            return code, stderr
+        return 2, f"{(stderr or '').rstrip()}\nmatch_cuts: ERROR: {self.too_long}\n".lstrip()
+
     def wait(self, poll: Callable[["JobRun"], None] | None = None, every_s: float = 2.0) -> dict:
         """Until the run ends (``poll`` called every ``every_s``); then its result (core.results.read_result)."""
         from match_cuts import batch, run_folders
@@ -266,6 +298,7 @@ class JobRun:
                 self.proc.wait(timeout=every_s)
                 break
             except subprocess.TimeoutExpired:
+                self._stop_if_too_long()
                 if poll is not None:
                     poll(self)
         if self._th is not None:
@@ -273,6 +306,7 @@ class JobRun:
         if self._fo is not None:
             self._fo.close()
         code, stderr = self.proc.returncode, "".join(self._err)
+        code, stderr = self.too_long_result(code, stderr)
         try:
             stdout = self._out_path.read_text(encoding="utf-8", errors="replace")
             self._out_path.unlink()

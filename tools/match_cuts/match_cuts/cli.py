@@ -901,7 +901,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     cfg.deliver_dir, cfg.out_dir = str(run_dir), str(run_dir / run_folders.EXTRAS)
     if prev is not None and (prev / run_folders.EXTRAS / "cutlist.json").is_file():
         cfg.previous_out_dir = str(prev / run_folders.EXTRAS)          # s9_7: compared with the previous run
-    from . import pipeline
+    from . import pipeline, stage_limits
     try:
         if raw_only:
             from .raw_only import run_raw_only
@@ -912,6 +912,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("match_cuts: interrupted", file=sys.stderr)
         print(f"Run folder: {run_dir}", file=sys.stderr)
         return 130
+    except stage_limits.StageTooLong as e:    # 26 Nov: a stage passed its time limit -- the queue goes on
+        msg = str(e) or stage_limits.WORDS
+        logging.getLogger("match_cuts").error("the run stopped: %s", msg)
+        print(f"match_cuts: ERROR: {msg}", file=sys.stderr)
+        print(f"Run folder: {run_dir}", file=sys.stderr)
+        return 2
     except pipeline.NotInRaw as e:            # night 6: the competitor's scenes are not in this RAW
         print(f"match_cuts: {e}", file=sys.stderr)
         print(f"Run folder: {run_dir}", file=sys.stderr)

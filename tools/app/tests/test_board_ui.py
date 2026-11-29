@@ -210,3 +210,17 @@ def test_offline_says_so_quietly(setup):
     page = setup.make_page()
     page._uploads(SimpleNamespace(offline=True))                                    # noqa: SLF001
     assert "no internet" in page.note.text()
+
+
+def test_an_old_loulaughs_project_and_its_week_chart_with_leoknowsyou(setup):
+    """29 Nov: LouLaughs was replaced by LeoKnowsYou (its folder is in assets/channels_old) -- a project made for
+    LouLaughs still opens on the board with its amber dot; the week charts are LeoKnowsYou's and the others'."""
+    from mr_app.ui import theme
+    old = project(setup.local, "an old lou video", ("download",), channel="LouLaughs", title="Old one 😭")
+    new = project(setup.local, "a new leo video", ("download",), channel="LeoKnowsYou", title="New one 😭")
+    page = setup.make_page()
+    assert pump_until(setup.app, lambda: len(page.cards) == 2)
+    assert sorted(names(page, "downloaded")) == sorted([old.name, new.name])
+    assert list(page.weeks) == ["LeoKnowsYou", "MikeMemesYou", "MikeCuts", "DanCuts"]
+    assert theme.channel_colour("LouLaughs") == theme.channel_colour("LeoKnowsYou") == theme.LEO
+    assert "LouLaughs" not in theme.CHANNEL_COLOURS                   # no LouLaughs button any more

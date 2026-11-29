@@ -1,7 +1,7 @@
 """The motivation strip under the quote on the Match cuts tab (night 11):
 
 * Today: a ring split into the daily goal's pieces (6 by default); every Short uploaded today fills one piece in its
-  channel's colour; "4 / 6", "2 more to hit today's goal", "2 Lou · 1 Mike · 1 Flick707". The goal hit: a green
+  channel's colour; "4 / 6", "2 more to hit today's goal", "2 Leo · 1 Mike · 1 Flick707". The goal hit: a green
   border, one green sweep (and the window's toast).
 * This month: "87 / 150 Shorts", a small square per day (a stronger red = more Shorts, today outlined in coral,
   future days dashed; the mouse over one: "Oct 12 · 5 Shorts") and "▲ 21 ahead of September" (amber when behind).
@@ -140,7 +140,7 @@ class TodayBox(_Box):
 
 
 def _short(name: str) -> str:
-    return {"LouLaughs": "Lou", "MikeMemesYou": "Mike"}.get(name, name)
+    return {"LeoKnowsYou": "Leo", "MikeMemesYou": "Mike", "LouLaughs": "Lou"}.get(name, name)   # 29 Nov: Lou: old
 
 
 class MonthBox(_Box):

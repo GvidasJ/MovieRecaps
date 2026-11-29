@@ -176,11 +176,14 @@ class Context:
 @contextlib.contextmanager
 def _stage(ctx: Context, name: str) -> Iterator[None]:
     """Time a stage; long stages log progress / a heartbeat at least every cfg.progress_log_s (common.Progress,
-    common.stage_heartbeat), so the console is never silent for long."""
+    common.stage_heartbeat), so the console is never silent for long. 26 Nov: every stage has a time limit
+    (stage_limits: far above its normal time) -- past it the stage is stopped with "this step took too long: <the
+    step>" and the run ends, so the queue goes on."""
+    from . import stage_limits
     log.info("== %s", name)
     t0 = time.perf_counter()
     try:
-        with stage_heartbeat(name):
+        with stage_limits.watch(name, getattr(ctx.cfg, "out", None)), stage_heartbeat(name):
             yield
     finally:
         dt = time.perf_counter() - t0
@@ -4658,6 +4661,8 @@ def run_once(cfg: Config) -> dict:
     seed_everything(cfg.seed)
     from . import eta
     clock = eta.install(cfg, cfg.competitor, cfg.raw)     # "40 % -- about 6 min left; whole run: ..." (night 6)
+    from . import stage_limits                            # 26 Nov: the stages' time limits grow with these lengths
+    stage_limits.begin_run(cfg.out, getattr(clock, "comp_s", None), getattr(clock, "raw_s", None))
     t_all = time.perf_counter()
     try:
         with _stage(ctx, "S0 env"):

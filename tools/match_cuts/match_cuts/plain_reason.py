@@ -45,6 +45,7 @@ DISK_FULL, MEMORY, GPU_MEMORY = "disk full", "out of memory", "graphics card mem
 FILE_MISSING, FILE_BUSY, DISK_ERROR, NETWORK = "file missing", "file in use", "disk error", "network folder"
 BROKEN_VIDEO, BAD_SETTING, PATH_TOO_LONG, FILE_TOO_BIG = "damaged video", "bad setting", "path too long", "file too big"
 SETUP, CRASH, CLOSED, TOOL_STOP, UNKNOWN = "setup", "crash", "closed", "tool stop", "unknown"
+TOO_LONG = "too long"          # 26 Nov: a stage passed its time limit (match_cuts.stage_limits)
 
 TRY = "press Try again"
 CLEAN_UP = "Board → Clean up"
@@ -466,7 +467,10 @@ _TODO = {
     CRASH: f"{TRY}; if it crashes the same way again, the full log: {OPEN_LOG}",
     CLOSED: TRY,
     UNKNOWN: f"{TRY}; if it stops the same way again, the full log: {OPEN_LOG}",
+    TOO_LONG: f"{TRY} (the queue went on with the next video); if this step takes too long again, the full log: "
+              f"{OPEN_LOG}",
 }
+_TOO_LONG = re.compile(r"(this step took too long: [^\r\n]*?)(?:\s+\(its limit[^\r\n]*)?$", re.I | re.M)
 
 _KIND_TEXT = {
     MEMORY: "the computer ran out of memory (RAM)",
@@ -529,6 +533,10 @@ def _explain(stderr: str, log: str, code: int | None, stop: str | None) -> Reaso
         stop = ""
     if _tool_stop(stop):                                     # WRONG PAIR ... -- plain already, with what to do
         return Reason(stop, "", TOOL_STOP, stop)
+    # 26 Nov: a stage passed its time limit (the run's own ERROR line, or the app's when it had to stop the run)
+    hits = _TOO_LONG.findall(stderr) or _TOO_LONG.findall(log)
+    if hits:
+        return Reason(hits[-1].strip(), _TODO[TOO_LONG], TOO_LONG, hits[-1].strip()[:600])
     missing = _INPUT_MISSING.match(_clean(stop))             # cli's own "raw file not found: <path>"
     if missing:
         who = {"raw": "the RAW file", "competitor": "the competitor's file"}.get(missing.group(1).lower(),

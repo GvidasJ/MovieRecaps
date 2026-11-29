@@ -222,7 +222,7 @@ the competitor-timed recreation the checks read is `extras\debug\recreation_chec
 
 ### Your channel's watermark (`--watermark PNG`, night 10)
 
-`--watermark assets\channels\LouLaughs\watermark.png` puts the channel's watermark on **its own track above the
+`--watermark assets\channels\LeoKnowsYou\watermark.png` puts the channel's watermark on **its own track above the
 frame** (V3; V2 without a frame) **over the whole edit**, exactly as in your channel projects
 (`WTAERMARK_FLICK707_V2`): **Scale 50 %** (the 2160x3840 PNG filling the 1080x1920 sequence -- in general the PNG
 scaled to fill the sequence), centred, **Opacity 75 %**, **Blend Mode Overlay**. FCP7 XML calls Overlay

@@ -63,7 +63,7 @@ def _demo(win) -> None:
         q.rows[j.id].refresh()
     items = [("The Funniest Background Squad of All Time", "Flick707", D.FAILED, "convert",
               "the convert check: the sound is 5690.40 s long instead of 5692.70 s"),
-             ("The Fastest Personality Switch In Cartoon History", "LouLaughs", D.WORKING, "download", ""),
+             ("The Fastest Personality Switch In Cartoon History", "LeoKnowsYou", D.WORKING, "download", ""),
              ("The Most Awkward Helicopter Ride of All Time", "SceneProof", D.STOPPED, "download", "stopped by you"),
              ("The Most Willing Victim of All Time", "MikeMemesYou", D.DONE, "", "")]
     for name, ch, state, step, err in items:

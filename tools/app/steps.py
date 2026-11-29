@@ -1,7 +1,7 @@
 """A video project's steps on the command line (night 10) -- each one on its own, the same code the app's tabs run
 (mr_app.core.flow), every step writing its state into the project's project.json (part 2's project board reads it).
 
-    .venv\\Scripts\\python tools\\app\\steps.py new COMPETITOR_LINK RAW_LINK_OR_FILE [--channel LouLaughs] [--title "..."] [--edit]
+    .venv\\Scripts\\python tools\\app\\steps.py new COMPETITOR_LINK RAW_LINK_OR_FILE [--channel LeoKnowsYou] [--title "..."] [--edit]
     .venv\\Scripts\\python tools\\app\\steps.py download PROJECT
     .venv\\Scripts\\python tools\\app\\steps.py convert PROJECT            (or: convert VIDEO [VIDEO ...] [--keep-original])
     .venv\\Scripts\\python tools\\app\\steps.py titlecheck PROJECT [--title "..."]   (or: titlecheck VIDEO [--title "..."])

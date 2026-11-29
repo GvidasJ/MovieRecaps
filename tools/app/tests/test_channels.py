@@ -34,7 +34,7 @@ def _real(name: str) -> C.Channel:
 
 # 18 Nov: the channels as they are now (this test was skipped since Flick707 left on 31 Oct, c93409c): handle,
 # template file, Shorts only, SceneProof's song kept (the channels made after "no song", 28 Oct, have none)
-CHANNELS_NOW = {"LouLaughs": ("LouLaughs", "template.png", False, True),          # 29 Oct: a template.png (180f642)
+CHANNELS_NOW = {"LeoKnowsYou": ("LeoKnowsYou", "template.png", False, True),      # 29 Nov: replaces LouLaughs
                 "MikeMemesYou": ("MikeMemesYou", "template.psd", False, True),
                 "MikeCuts": ("mikecutss", "template.png", False, False),           # 30 Oct (2356691)
                 "DanCuts": ("DanCutss", "template.png", False, False),             # 31 Oct (c73cdb1)
@@ -60,12 +60,16 @@ def test_the_channels_are_found_with_their_links():
         assert (music is not None) is song and (ch.music is not None) is song
         if song:
             assert ch.music.volume_db == 8.5
-        if name in ("LouLaughs", "MikeCuts", "DanCuts", "TOMSCUTS"):         # the Instagram Sans headline
+        if name in ("MikeCuts", "DanCuts", "TOMSCUTS"):                      # the Instagram Sans headline
             assert style == ([1063.5, 849.5], {"font": "Instagram Sans Condensed Bold.ttf", "size": 140,
                                                "tracking": -10, "faux_bold": True})
+        elif name == "LeoKnowsYou":                                          # 29 Nov: NeueMontreal, its PSD's place
+            assert style == ([1085.5, 849.2], None) and ch.style == C.headline.DEFAULT_STYLE
         else:
             assert style == (None, None)
-    assert C.find("loulaughs").name == "LouLaughs"
+    assert C.find("leoknowsyou").name == "LeoKnowsYou"
+    with pytest.raises(LookupError):                                     # 29 Nov: in assets/channels_old now
+        C.find("LouLaughs")
     with pytest.raises(LookupError):
         C.find("NoSuchChannel")
 
@@ -121,10 +125,10 @@ def test_the_base_is_the_merged_image_with_the_headline_area_white(name):
     assert C.headline_anchor(ch) == (1085.4632, 849.2045)                  # the type layer's: centre x, baseline 1
 
 
-@pytest.mark.parametrize("name", ["LouLaughs", "DanCuts", "MikeCuts", "TOMSCUTS"])
+@pytest.mark.parametrize("name", ["LeoKnowsYou", "DanCuts", "MikeCuts", "TOMSCUTS"])
 def test_the_base_of_a_png_channel_is_its_template_png_as_it_is(name):
-    """18 Nov: the channels made from a template.png (LouLaughs since 29 Oct, MikeCuts 30 Oct, DanCuts 31 Oct,
-    TOMSCUTS 17 Nov) -- the base is that PNG as it is: the same card as a PSD's base (no example headline, the video
+    """18 Nov: the channels made from a template.png (MikeCuts 30 Oct, DanCuts 31 Oct, TOMSCUTS 17 Nov,
+    LeoKnowsYou 29 Nov) -- the base is that PNG as it is: the same card as a PSD's base (no example headline, the video
     window transparent, the channel's picture), the headline where channel.json's "headline_anchor" says."""
     ch = _real(name)
     assert ch.psd.name == C.PNG_NAME
@@ -142,8 +146,9 @@ def test_the_base_of_a_png_channel_is_its_template_png_as_it_is(name):
     assert (info["method"], info["why"]) == ("template.png as it is", "a channel without a PSD")
     assert Path(info["png"]) == ch.psd and info["size"] == [2160, 3840]
     assert "headline_layer" not in info and "measured" not in info          # (nothing painted out)
-    assert C.read_info(ch.folder)["headline_anchor"] == [1063.5, 849.5]
-    assert C.headline_anchor(ch) == (1063.5, 849.5)                         # channel.json's: centre x, baseline 1
+    anchor = [1085.5, 849.2] if name == "LeoKnowsYou" else [1063.5, 849.5]   # 29 Nov: Leo: its PSD's NeueMontreal place
+    assert C.read_info(ch.folder)["headline_anchor"] == anchor
+    assert C.headline_anchor(ch) == tuple(anchor)                           # channel.json's: centre x, baseline 1
 
 
 class _Layer:

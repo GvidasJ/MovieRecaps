@@ -3,7 +3,7 @@ uploads -- (when, channel) of every Short in the board's Uploaded column (board.
 
 * ``today(uploads, now, goal=6)``: the ring split into ``goal`` pieces, one piece per Short uploaded today in its
   channel's colour, "4 / 6", "2 more to hit today's goal" (hit: "Goal hit. Want a bonus one?") and the split
-  "2 Lou · 1 Mike · 1 Flick707".
+  "2 Leo · 1 Mike · 1 Flick707".
 * ``month(uploads, now, goal=150)``: "87 / 150 Shorts", a square per day (its colour strength: how many that day;
   today; the days to come), "Oct 12 · 5 Shorts" on hover, and the pace against last month up to the same day:
   "▲ 21 ahead of September" / "▼ 5 behind September" / "= level with September" (no pace before there is a month to
@@ -22,8 +22,10 @@ from typing import Iterable, Mapping, Sequence
 DAY_GOAL = 6
 MONTH_GOAL = 150
 DAY_START_HOUR = 0              # a day starts at this hour (0: midnight)
-CHANNEL_ORDER = ("LouLaughs", "MikeMemesYou", "MikeCuts", "DanCuts")      # 31 Oct: Flick707 gone
-SHORT_NAMES = {"LouLaughs": "Lou", "MikeMemesYou": "Mike", "Flick707": "Flick707"}
+CHANNEL_ORDER = ("LeoKnowsYou", "MikeMemesYou", "MikeCuts", "DanCuts")    # 31 Oct: Flick707 gone; 29 Nov: LouLaughs ->
+#                                                                            LeoKnowsYou
+SHORT_NAMES = {"LeoKnowsYou": "Leo", "MikeMemesYou": "Mike", "Flick707": "Flick707",
+               "LouLaughs": "Lou"}     # 29 Nov: LouLaughs removed -- its old uploads keep their short name
 NO_CHANNEL = "no channel"
 MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
           "November", "December")
@@ -46,7 +48,7 @@ def _canon(channel: str | None) -> str:
 
 
 def short_name(channel: str | None) -> str:
-    """LouLaughs -> Lou, MikeMemesYou -> Mike, Flick707 -> Flick707; any other channel as it is ('' -> 'no
+    """LeoKnowsYou -> Leo, MikeMemesYou -> Mike, Flick707 -> Flick707; any other channel as it is ('' -> 'no
     channel')."""
     ch = _canon(channel)
     return SHORT_NAMES.get(ch, ch) or NO_CHANNEL
@@ -58,7 +60,7 @@ def _channel_key(channel: str) -> tuple[int, str]:
 
 
 def channel_order(channels: Iterable[str]) -> list[str]:
-    """LouLaughs, MikeMemesYou, Flick707, then the others by name (each once)."""
+    """LeoKnowsYou, MikeMemesYou, MikeCuts, DanCuts, then the others by name (each once)."""
     return sorted({_canon(c) for c in channels}, key=_channel_key)
 
 
@@ -206,7 +208,7 @@ def month(uploads: Iterable[Upload], now: datetime | None = None, goal: int = MO
 def week(uploads: Iterable[Upload], now: datetime | None = None,
          channels: Iterable[str] | None = None) -> dict[str, list[int]]:
     """{channel: [7 counts, Monday .. Sunday]} of the week ``now`` is in, in channel order. ``channels``: exactly these
-    (all zero when they uploaded nothing); default: LouLaughs, MikeMemesYou, Flick707 and any other channel that
+    (all zero when they uploaded nothing); default: LeoKnowsYou, MikeMemesYou, MikeCuts, DanCuts and any other channel that
     uploaded this week."""
     day = _day(_local(now))
     monday = day - timedelta(days=day.weekday())
