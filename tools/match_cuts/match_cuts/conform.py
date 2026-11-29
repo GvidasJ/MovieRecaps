@@ -13,7 +13,10 @@ RAW:
                           in decoding order, never by the timestamps, and a video edit list that only hides the B-frame
                           delay worked out from them is ignored (``bogus_video_editlist``: it hid real frames).
 COMPETITOR (reference layer + analysis): always ``output/media/competitor_ref.mp4`` (H.264 + AAC):
-  placed the same way when AE-safe mp4/H.264/AAC, else transcoded.
+  placed the same way when AE-safe mp4/H.264/AAC, else transcoded. A competitor at an odd frame rate (an Instagram
+  reel at 26.021 fps: not a common rate) is always transcoded, to the nearest of 23.976 / 24 / 25 / 29.97 / 30 / 50 /
+  59.94 / 60 fps (``edit_rate``) the way a VFR source is -- the frame displayed at each t_k, the length and the sound
+  kept -- so the edit fits a Premiere sequence.
 
 Every transcode keeps the resolution (display orientation, square pixels — rotation and SAR are baked
 in, odd sizes cropped by one px) and the NOMINAL frame rate, is CFR and starts at 0:
@@ -56,7 +59,7 @@ from typing import Any
 
 import numpy as np
 
-from .common import (DecisionLog, STAGE_VERSION, atomic_write_text, ffmpeg_bin, ffprobe_bin, file_hash, fps_str, log,
+from .common import (DecisionLog, STAGE_VERSION, _COMMON_RATES, atomic_write_text, ffmpeg_bin, ffprobe_bin, file_hash, fps_str, log,
                      null_dlog, params_hash, replace_file)
 from .model import StreamInfo
 from .probe import (ae_issues, display_geometry, load_pts_int, probe, reader_sar, video_stream_ordinal)
@@ -83,6 +86,10 @@ NVENC_ENV = "MATCH_CUTS_NVENC"       # "0": never use NVENC (the CPU's libx264 a
 ORDER_CHECK_FRAMES = 2400            # a source with scrambled timestamps: its first frames are checked in decoding order
 EDITLIST_DELAY_MAX_FRAMES = 4        # ... and a video edit list trimming at most this many frames only hides the
 #                                      B-frame delay worked out from those timestamps (bogus_video_editlist)
+# a competitor at an odd frame rate (not a common one) is conformed to the nearest of these: each fits a Premiere
+# sequence (export_xml_edl.sequence_fps), an odd one does not ("cannot be placed frame-exactly")
+EDIT_RATES = (Fraction(24000, 1001), Fraction(24), Fraction(25), Fraction(30000, 1001), Fraction(30), Fraction(50),
+              Fraction(60000, 1001), Fraction(60))
 _VIDEO_TRIM_RE = re.compile(r"edit_list: video edit starts at .*\(trims (-?[0-9.]+) s\)")
 
 
@@ -146,6 +153,16 @@ def vfr_pts_shift(tb: Fraction, fps: Fraction) -> Fraction:
     if tb <= 0 or fps <= 0:
         return Fraction(0)
     return min(tb, 1 / (4 * fps))
+
+
+def edit_rate(fps: Fraction) -> Fraction:
+    """The frame rate a competitor is conformed to: its own when that is a common rate (they all fit a Premiere
+    sequence), else the nearest of EDIT_RATES (the lower one on a tie) -- an Instagram reel at 26.021 fps becomes
+    25 fps, so the edit can be placed frame-exactly."""
+    f = Fraction(fps)
+    if f <= 0 or f in _COMMON_RATES:
+        return f
+    return min(EDIT_RATES, key=lambda r: (abs(r - f), r))
 
 
 def _frac_gcd(a: Fraction, b: Fraction) -> Fraction:
@@ -262,7 +279,10 @@ def video_packets(path: str, vindex: int, ignore_editlist: bool = False) -> int 
 def plan_transcode(info: StreamInfo, role: str, cfg, gpu: bool | None = None) -> dict:
     """Everything that determines a transcode (also the cache 'params'). ``gpu``: a RAW's H.264 on the graphics card
     (None: when NVENC works -- nvenc_ok)."""
-    fps = Fraction(info.fps)
+    src_fps = Fraction(info.fps)
+    # a competitor at an odd rate: the nearest normal one (not for timestamps out of order -- no times to go by)
+    fps = edit_rate(src_fps) if role == "competitor" and not scrambled_pts(info) else src_fps
+    retime = fps != src_fps
     geo = output_geometry(info)
     codec = "h264_ref" if role == "competitor" else str(getattr(cfg, "conform_codec", "auto") or "auto")
     if role == "raw" and codec in ("auto", "h264") and gpu is None:
@@ -273,8 +293,8 @@ def plan_transcode(info: StreamInfo, role: str, cfg, gpu: bool | None = None) ->
         raise ValueError(f"unknown conform_codec {codec!r} (auto|prores_lt|prores|prores_ks|h264)")
     pts, tb, _origin = load_pts_int(info)
     extra: dict[str, Any] = {}
-    if info.vfr and not scrambled_pts(info):          # (scrambled timestamps: re-stamped in decoding order)
-        mode = "fps"
+    if (info.vfr or retime) and not scrambled_pts(info):   # (scrambled timestamps: re-stamped in decoding order)
+        mode = "fps"                                  # a new rate: the frame displayed at each t_k, the length kept
         shift = vfr_pts_shift(tb, fps)
         tb_f = _frac_gcd(Fraction(tb), shift) if shift > 0 else Fraction(tb)   # PTS and shift exact in tb_f
         shift_ticks = int(shift / tb_f)
@@ -290,6 +310,8 @@ def plan_transcode(info: StreamInfo, role: str, cfg, gpu: bool | None = None) ->
                   f"tpad=stop_mode=clone:stop_duration={pad_s:.6f}",
                   f"fps=fps={fps.numerator}/{fps.denominator}:round=up", f"trim=end_frame={expected}"]
         extra = {"pts_shift": fps_str(shift), "filter_tb": fps_str(tb_f)}
+        if retime:
+            extra["source_fps"] = fps_str(src_fps)
     else:
         mode = "restamp"
         expected = int(info.nb_frames)
@@ -900,6 +922,11 @@ def conform(info: StreamInfo, role: str, cfg, dlog: DecisionLog | None = None) -
         why_not_copy = issues or (["forced (--force-conform)"] if force else
                                   [] if ref_ok else [f"reference must be H.264/AAC .mp4 (is {info.container}/"
                                                      f"{info.vcodec}/{info.acodec or 'no audio'})"])
+        target = edit_rate(Fraction(info.fps)) if info.fps and not scrambled_pts(info) else None
+        if target and target != Fraction(info.fps):    # an odd frame rate: no sequence can place its frames
+            need = True
+            why_not_copy = [*why_not_copy, f"frame rate {float(Fraction(info.fps)):.3f} fps is not a normal one "
+                                           f"(nearest: {float(target):.3f} fps)"]
     else:
         need = force or bool(issues)
         why_not_copy = issues or (["forced (--force-conform)"] if force else [])
@@ -977,6 +1004,11 @@ def conform(info: StreamInfo, role: str, cfg, dlog: DecisionLog | None = None) -
         codec_desc = "H.264 on the graphics card (NVENC cq 17, preset p5) + AAC 48 kHz"
     timing_desc = (f"VFR->CFR fps round=up (PTS shifted back by {plan.get('pts_shift')} s for timestamp "
                    "quantisation)" if plan["mode"] == "fps" else "CFR re-stamped by frame index")
+    if plan.get("source_fps"):
+        timing_desc = (f"frame rate changed from {plan['source_fps']} fps (every frame is the picture shown at its "
+                       "moment: same length, same sound)")
+        log.info("conform %s: %s fps is not a normal frame rate -> converted to %s fps (the nearest normal one; "
+                 "same length)", role, plan["source_fps"], plan["fps"])
     reason = ("not AE-safe: " + "; ".join(why_not_copy) + f" -> transcoded to {codec_desc}, {timing_desc} at "
               f"{plan['fps']} fps, {plan['width']}x{plan['height']}, start 0")
     res = ConformResult(str(dst.resolve()), True, reason, ver, str(src),

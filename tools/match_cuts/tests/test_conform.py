@@ -395,6 +395,64 @@ def test_vfr_last_frames_inside_the_final_slot(vfr_clips, tmp_path, key):
     assert vf.index(next(x for x in vf if x.startswith("tpad"))) < vf.index(next(x for x in vf if x.startswith("fps")))
 
 
+def test_edit_rate_nearest_normal_rate():
+    """An odd competitor rate goes to the nearest normal one; common rates stay; each result fits a 60 fps sequence."""
+    from match_cuts.conform import EDIT_RATES, edit_rate
+    from match_cuts.export_xml_edl import premiere_factor, sequence_fps
+    assert edit_rate(Fraction(26021, 1000)) == 25
+    assert edit_rate(Fraction(27)) == 25 and edit_rate(Fraction(28)) == Fraction(30000, 1001)
+    assert edit_rate(Fraction(2399, 100)) == Fraction(24) and edit_rate(Fraction(2398, 100)) == Fraction(24000, 1001)
+    assert edit_rate(Fraction(10)) == Fraction(24000, 1001) and edit_rate(Fraction(75)) == 60
+    assert edit_rate(Fraction(40)) == 30 and edit_rate(Fraction(41)) == 50      # (40: a tie, the lower one)
+    assert edit_rate(Fraction(59)) == Fraction(60000, 1001)
+    for r in (*EDIT_RATES, Fraction(48), Fraction(15), Fraction(120)):      # already normal: untouched
+        assert edit_rate(r) == r
+    for odd in (Fraction(26021, 1000), Fraction(17), Fraction(333, 10), Fraction(45), Fraction(1000, 17)):
+        r = edit_rate(odd)
+        assert r in EDIT_RATES
+        assert premiere_factor(r, sequence_fps(r, Fraction(60))) >= 1       # (the odd rate itself raises here)
+    with pytest.raises(ValueError, match="cannot be placed frame-exactly"):
+        premiere_factor(Fraction(26021, 1000), sequence_fps(Fraction(26021, 1000), Fraction(60)))
+
+
+def test_odd_rate_competitor_is_conformed_to_the_nearest_normal_rate(tmp_path):
+    """30 Nov: an Instagram reel at a constant 26.021 fps (AE-safe H.264/AAC mp4) was linked unchanged and no stage
+    could place its frames on the 60 fps sequence (1_edit.xml missing). The competitor's conform makes it 25 fps:
+    every frame the picture shown at its moment, the length and the sound kept. A RAW keeps its own rate."""
+    clip = tmp_path / "reel.mp4"
+    n = 130
+    ff("-f", "lavfi", "-i", f"testsrc2=s=128x96:r=26021/1000,trim=end_frame={n}", "-f", "lavfi",
+       "-i", f"color=c=black:s=128x32:r=26021/1000,format=yuv420p,{ID_GEQ},trim=end_frame={n}",
+       "-f", "lavfi", "-i", "anoisesrc=seed=7:r=48000,atrim=end_sample=239808",
+       "-filter_complex", "[1:v][0:v]vstack[v]", "-map", "[v]", "-map", "2:a", "-c:v", "libx264", "-preset",
+       "veryfast", "-crf", "12", "-pix_fmt", "yuv420p", "-video_track_timescale", "26021", "-c:a", "aac", str(clip))
+    cfg = make_cfg(tmp_path)
+    info = probe(clip, "competitor", cfg.work_dir)
+    assert info.fps == Fraction(26021, 1000) and not info.vfr and info.nb_frames == n
+    plan = plan_transcode(info, "competitor", cfg)
+    assert plan["fps"] == "25/1" and plan["mode"] == "fps" and plan["source_fps"] == "26021/1000"
+    res = conform(info, "competitor", cfg, None)
+    ver = res.verification
+    assert res.conformed and ver["ok"] and ver["method"] == "fps" and ver["n_failed"] == 0, ver.get("problems")
+    assert "26.021 fps is not a normal one" in res.reason and "25/1 fps" in res.reason
+    out = probe(res.path, "competitor", cfg.work_dir)
+    assert out.fps == 25 and not out.vfr and out.ae_issues == [] and out.has_audio
+    assert abs(out.nb_frames / 25 - n * 1000 / 26021) < 1 / 25           # the same length
+    spts, sids, stb = decode_ids(clip)
+    opts, oids, otb = decode_ids(Path(res.path))
+    assert len(oids) == ver["frames_expected"] == out.nb_frames
+    assert oids == _rule_ids(spts, sids, stb, Fraction(25), len(oids))    # the frame displayed at each k/25
+    assert [Fraction(p) * otb for p in opts] == [Fraction(k, 25) for k in range(len(opts))]
+    assert oids[0] == 0 and oids[-1] == n - 1 and len(set(oids)) == len(oids)   # no frame twice, ends on the last
+    # the sound is not moved or stretched
+    a_src, a_out = extract_audio(clip, 16000), extract_audio(res.path, 16000)
+    assert abs(len(a_out) - len(a_src)) <= 800 and abs(lag_samples(a_src, a_out, 1600)) <= 1
+    # a second run: the cache; the RAW at the same odd rate is left as it is
+    assert conform(info, "competitor", cfg, None).path == res.path
+    raw = conform(probe(clip, "raw", cfg.work_dir), "raw", cfg, None)
+    assert not raw.conformed and probe(raw.path, "raw", cfg.work_dir).fps == Fraction(26021, 1000)
+
+
 def test_ffmpeg_sync_flag_by_version(clips, tmp_path):
     """F7: '-fps_mode' only exists since ffmpeg 5.1; older builds get '-vsync 0'."""
     cfg = make_cfg(tmp_path)

@@ -922,6 +922,11 @@ def test_conform_reason_is_deterministic():
     info = StreamInfo(path="media/raw_ae.mov", role="raw")
     conf = types.SimpleNamespace(conformed=True, reason="transcoded (cached)", file_rel="media/raw_ae.mov", file_abs="/x")
     assert pipeline.conform_reason(info, conf, src) == "conformed: codec vp9, VFR"
+    # 30 Nov: a competitor at an odd frame rate, converted to the nearest normal one -- said, not "forced"
+    odd = StreamInfo(path="reel.mp4", role="competitor", fps=Fraction(26021, 1000))
+    ref = StreamInfo(path="media/competitor_ref.mp4", role="competitor", fps=Fraction(25))
+    assert pipeline.conform_reason(ref, conf, odd) == ("conformed: frame rate 26021/1000 fps is not a normal one, "
+                                                       "converted to 25/1 fps")
     conf = types.SimpleNamespace(conformed=False, reason="AE-safe; hardlink into media/", file_rel="media/raw.mp4", file_abs="/x")
     assert pipeline.conform_reason(info, conf, StreamInfo(path="in.mp4", role="raw")) == "AE-safe: used unchanged"
     conf = types.SimpleNamespace(conformed=False, reason="large", file_rel="", file_abs="/big/raw.mp4")

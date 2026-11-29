@@ -1384,6 +1384,9 @@ def conform_reason(info: StreamInfo, conf: Any, source: StreamInfo | None) -> st
     output/media, e.g. 'hardlink' on the first run vs 'same' on a re-run; the report shows that text)."""
     issues = list(source.ae_issues) if source is not None else []
     if getattr(conf, "conformed", False):
+        if source is not None and source.fps and info.fps and Fraction(source.fps) != Fraction(info.fps):
+            issues.append(f"frame rate {fps_str(Fraction(source.fps))} fps is not a normal one, converted to "
+                          f"{fps_str(Fraction(info.fps))} fps")
         return "conformed: " + (", ".join(issues) if issues else "forced (--force-conform)")
     if not getattr(conf, "file_rel", "") and getattr(conf, "file_abs", ""):
         return "AE-safe: referenced by absolute path (large file)"
@@ -2237,6 +2240,10 @@ def stage_probe_conform(ctx: Context) -> None:
     if steady is not None and not ctx.raw_conform.conformed:     # (the RAW itself, linked: the same steady timing)
         ctx.raw_info = steady_timing(ctx.raw_info) or ctx.raw_info
     ctx.comp_info = probe.probe(str(ctx.comp_conform.path), "competitor", work, decode=True)
+    if ctx.comp_input.fps and ctx.comp_info.fps and Fraction(ctx.comp_input.fps) != Fraction(ctx.comp_info.fps):
+        ctx.warn(f"the competitor runs at an odd {float(Fraction(ctx.comp_input.fps)):.3f} fps: it was converted to "
+                 f"{float(Fraction(ctx.comp_info.fps)):.3f} fps (the nearest normal frame rate, same length) so the "
+                 "edit fits the sequence", analysis=True)
     for info in (ctx.raw_info, ctx.comp_info):
         if info.nb_frames <= 0 or not info.fps:
             raise RuntimeError(f"{info.role} media {info.path} has no decodable video frames")
