@@ -171,3 +171,46 @@ the empty folder again and the app now makes it again by itself.
   `test_ppro_build_4dec.py` (6), `test_compilation_4dec.py` (8). Two old tests were out of date and are updated
   (`test_tabs.py`: the new Compilation page; `test_uploads.py`: LeoKnowsYou replaced LouLaughs on 26 Nov).
 - The match_cuts tool was not changed today.
+
+## What you must do
+
+1. **PC:** nothing to install. Open the app as always (it uses the new code from its next start). The first time
+   it builds a Premiere project, Premiere opens by itself for about a minute and closes again. If Premiere is
+   already open when it builds, close Premiere once and open it again (the bridge is loaded when Premiere starts).
+2. **Laptop:** close the app, `git pull` in the MovieRecaps folder, open the app. The bridge installs itself into
+   Premiere the first time. The laptop needs Premiere Pro 2024 (24.0) or newer too.
+3. **Your friend:** Premiere Pro 2024 (24.0) or newer. Unzip, double-click `edit\<title>.prproj`. Nothing to relink.
+4. **For the Oscars Short:** give the app the 4 movie files (Compilation page -> each red row -> "Add the movie
+   file..."): Whiplash, 12 Years a Slave, Forrest Gump, Fences.
+5. Do not want the Premiere project? Settings -> Build in Premiere directly -> Off (the zip is then as before).
+
+## Space (nothing of yours deleted; all of this is mine and can go)
+
+| folder | size | what |
+|---|---|---|
+| `D:\hc\cmp1`, `cmp2`, `cmp3`, `cmp4` | 2.7 GB each | the test compilation's 4 full runs (parts, Topaz, zips) |
+| `D:\hc\ptall`, `ptall2`, `pt2`, `pt3`, `ptmc*` | about 13 GB | the tests' temporary folders |
+| `D:\hc\work_dvd` | 2.3 GB | the caches of the DVD end-to-end run |
+| `D:\hc\e2e_dvd`, `D:\hc_unzip_test` | 0.9 + 0.9 GB | the DVD end-to-end run and its unzipped copy |
+| `D:\hc\bi2`, `bi2.zip`, `_old_c` | 1.8 GB | the copy of "Business Idea (2)" used for the first Premiere builds |
+| `D:\hc\src`, `testcomp`, `oscars`, `oscars_q` | 0.5 GB | test inputs (the Oscars Short, the test compilation) |
+| `work\hc` | 59 MB | my scripts (comp_run.py, comp_finish.py, friend_open.py ...) |
+
+Free now: C: 50 GB, D: 862 GB. `D:\mr_cache` (the tool's cache, made again today) fills up again by itself.
+
+## For the next Claude session
+
+- New: `core\ppro_bridge.py` (the bridge: `install`, `ensure_running`, `run`, `MESSAGES`), `core\ppro_build.py`
+  (`plan` from 1_edit.xml, `build`, `ensure_project` = the queue step, `render`, `project_op`, `quit_premiere`),
+  `core\ppro_captions.py` (styled captions into a saved .prproj), `core\ppro_dialogs.py`; the scripts Premiere runs:
+  `assets\premiere\jsx\*.jsx`; the extension: `assets\premiere\cep\com.movierecaps.bridge`.
+- Compilation: `core\compilation.py` (analyze, find_movie), `core\compilation_parts.py` (parts, edit_part, join,
+  finish, run), `core\compilation_text.py` (headline / titles from the Short, the caption look),
+  `core\compilation_check.py` (the checker), `tools\compilation_tool.py` (the page);
+  `tools\compilation_test\make_test_compilation.py` makes the test compilation; `work\hc\comp_run.py` +
+  `comp_finish.py` run one end to end (isolated settings / Enhance folder).
+- match_cuts: `pipeline.known_box` -- `<competitor>.box.json` gives the layout stage a known picture area.
+- Premiere traps found today: `exportAsMediaDirect` and `encodeSequence` need `\` paths; the bridge must not close
+  export windows; `projectItem.setInPoint(t, 1)` (video only) places the clip at its in point -- use 4; Premiere keeps
+  media files open after `closeDocument` (quit it to free them); it uses the relative paths only when the absolute
+  ones are gone.
