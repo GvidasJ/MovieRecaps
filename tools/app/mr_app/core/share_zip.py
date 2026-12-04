@@ -655,6 +655,8 @@ def make(project: Path, run_dir: Path | None = None, leave_unplayed: bool = True
         run_dir = Path(run_dir) if run_dir else project / "edit"
         if not (run_dir / "1_edit.xml").is_file() or not drive_ok(project):
             return None
+        if _project_data(project).get("compilation_part"):
+            return None                                  # 4 Dec: a Compilation's part: the compilation is zipped
         try:                                             # 4 Dec: the ready Premiere project goes into the zip
             from . import ppro_build                     #   (Settings -> Build in Premiere directly; never raises)
             ppro_build.ensure_project(project, run_dir)

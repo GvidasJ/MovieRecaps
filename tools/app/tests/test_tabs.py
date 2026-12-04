@@ -53,7 +53,7 @@ def test_the_window_has_the_two_tabs_and_every_page_under_one(qapp):
     win = MW.MainWindow(tools())
     assert [t.text for t in win.tabbar.tabs] == ["Match cuts", "Progress"]
     assert set(win.pages) == {"match_cuts", "learn", "board", "download", "find_source", "convert", "template",
-                              "enhance"}                    # (run 20: Progress -> Enhance)
+                              "enhance", "compilation"}     # (run 20: Progress -> Enhance; 4 Dec: Compilation)
     assert not any("board" in a.keys for a in win.areas) and win.pages["board"].on_screen is False
     win.select("template")
     assert win.tabbar.index == 1 and win.stack.currentIndex() == 1

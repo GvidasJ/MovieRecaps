@@ -48,6 +48,7 @@ class Part:
     movie: str = ""            # the movie file found on this PC ("" = not found)
     state: str = "new"         # new | need_movie | ready | editing | edited | enhanced | failed
     note: str = ""
+    project: str = ""          # the part's own project folder (parts\NN <title>)
 
 
 @dataclass

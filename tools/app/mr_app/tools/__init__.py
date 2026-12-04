@@ -18,6 +18,7 @@ class Tool:
 
 def tools() -> list[Tool]:
     from .board_tool import BoardTool
+    from .compilation_tool import CompilationTool
     from .convert_tool import ConvertTool
     from .download_tool import DownloadTool
     from .enhance_tool import EnhanceTool
@@ -26,4 +27,4 @@ def tools() -> list[Tool]:
     from .match_cuts_tool import MatchCutsTool
     from .template_tool import TemplateTool
     return [MatchCutsTool(), LearnTool(), BoardTool(), DownloadTool(), FindSourceTool(), ConvertTool(), TemplateTool(),
-            EnhanceTool()]
+            EnhanceTool(), CompilationTool()]

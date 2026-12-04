@@ -26,7 +26,24 @@ def output_dir() -> Path:
 
 
 def work_dir() -> Path:
+    _cache_target_back(REPO / "work" / "cache")
     return REPO / "work"
+
+
+def _cache_target_back(link: Path) -> None:
+    """4 Dec: work\\cache is a junction to D:\\mr_cache; with that folder deleted (to free space) every edit stopped at
+    once ("Cannot create a file when that file already exists: ...work\\cache"). The empty folder is made again (the
+    caches fill it again by themselves)."""
+    try:
+        if os.path.islink(link) or (link.exists() is False and os.path.lexists(link)):
+            target = Path(os.readlink(link))
+            s = str(target)
+            if s.startswith("\\\\?\\"):
+                target = Path(s[4:])
+            if not target.exists():
+                target.mkdir(parents=True, exist_ok=True)
+    except (OSError, ValueError):
+        pass
 
 
 def finished_dir() -> Path:

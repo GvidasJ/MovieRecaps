@@ -88,7 +88,7 @@ def test_the_channels_and_their_shorts_tabs():
     if not paths.channels_dir().is_dir():
         pytest.skip("no assets/channels in this checkout")
     assert tabs == [("DanCuts", "https://www.youtube.com/@DanCutss/shorts"),
-                    ("LouLaughs", "https://www.youtube.com/@LouLaughs/shorts"),
+                    ("LeoKnowsYou", "https://www.youtube.com/@LeoKnowsYou/shorts"),   # 26 Nov: replaces LouLaughs
                     ("MikeCuts", "https://www.youtube.com/@mikecutss/shorts"),
                     ("MikeMemesYou", "https://www.youtube.com/@MikeMemesYou/shorts"),
                     ("SceneProof", "https://www.youtube.com/@SceneProof/shorts"),      # night 15

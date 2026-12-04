@@ -33,9 +33,9 @@ from . import theme
 from . import widgets as W
 
 CONTENT_W = 1040                    # the pages' column (the reference: a centred column)
-TABS = (("Match cuts", ("match_cuts", "learn")),
+TABS = (("Match cuts", ("match_cuts", "learn", "compilation")),
         ("Progress", ("download", "find_source", "convert", "template", "enhance")))
-SUB_TITLES = {"match_cuts": "Queue", "learn": "Learn", "download": "Download", "find_source": "Find source",
+SUB_TITLES = {"match_cuts": "Queue", "learn": "Learn", "compilation": "Compilation", "download": "Download", "find_source": "Find source",
               "convert": "Convert", "enhance": "Enhance", "template": "Template"}
 HIDDEN = ("board",)                 # 7 Nov: made but on no tab, works out of sight (_header hides any page not in TABS)
 
