@@ -304,6 +304,9 @@ def finish(folder: Path, zip_it: bool = True, build: bool = True) -> dict:
     # the captions: the parts' words and times, drawn in the competitor's measured look
     caps = [c for part in lay.parts for c in part_captions(part, lay.fps)]
     caps.sort(key=lambda c: c.start)
+    for a, b in zip(caps, caps[1:]):        # one track: a caption ends where the next one starts (no overlap)
+        a.end = min(a.end, b.start)
+    caps = [c for c in caps if c.end > c.start]
     rep["captions"] = len(caps)
     if caps:
         band = (int(round(lay.box[0] * SEQ_W / lay.width)), top, int(round(lay.box[2] * SEQ_W / lay.width)), bottom)

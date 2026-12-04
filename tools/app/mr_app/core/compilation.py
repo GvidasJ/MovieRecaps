@@ -97,25 +97,25 @@ def frame_rgb(path: Path, index: int, fps: float) -> np.ndarray:
 def find_band(g: np.ndarray, scale: float, width: int, height: int) -> tuple[int, int, int, int]:
     """The picture band: rows and columns whose pixels change over time, its widest run of rows."""
     sd = g.astype(np.float32).std(0)
-    rows = sd.mean(1) > 8.0
+    # 4 Dec: a row is picture when MOST of its pixels move or are bright -- the title under the picture changes
+    # from part to part (its rows "move" too) but is mostly black: counted as picture it made the band 4 % too
+    # tall, and every clip was enlarged to cover it
+    rows = ((sd > 4.0).mean(1) > 0.5) | ((np.median(g, axis=0) > BLACK).mean(1) > 0.6)
     cols = sd.mean(0) > 8.0
-    best, cur, start = (0, 0), 0, 0
-    for i, v in enumerate(list(rows) + [False]):
-        if v and cur == 0:
+    best, start = (0, 0), None
+    for i, v in enumerate(list(rows) + [False]):      # the longest run of picture rows
+        if v and start is None:
             start = i
-        cur = cur + 1 if v else 0
-        if not v and i - start > best[1] - best[0] and i > start:
-            best = (start, i)
+        elif not v and start is not None:
+            if i - start > best[1] - best[0]:
+                best = (start, i)
+            start = None
     ys = best
     xs = np.where(cols)[0]
     x0, x1 = (int(xs.min()), int(xs.max()) + 1) if len(xs) else (0, g.shape[2])
     # the band's edge: where a typical frame stops being dark, measured on the band's middle columns
     med = np.median(g[:, :, g.shape[2] // 4: 3 * g.shape[2] // 4], axis=(0, 2))
     y0, y1 = ys
-    while y0 > 0 and med[y0 - 1] > BLACK:
-        y0 -= 1
-    while y1 < len(med) and med[y1] > BLACK:
-        y1 += 1
     return (int(round(x0 * scale)), int(round(y0 * scale)), min(width, int(round(x1 * scale))),
             min(height, int(round(y1 * scale))))
 
