@@ -2320,16 +2320,42 @@ def stage_proxies(ctx: Context) -> None:
             raise RuntimeError(f"{info.role} proxy holds {p.n} frames but the file has {info.nb_frames}")
 
 
+def known_box(competitor) -> list[float] | None:
+    """``<competitor>.box.json`` ({"box": [x0, y0, x1, y1]} in the competitor's own pixels, the end exclusive): the
+    picture area the caller knows (4 Dec: the app's Compilation writes it for every part); None without it."""
+    try:
+        f = Path(str(competitor) + ".box.json")
+        if not f.is_file():
+            return None
+        b = [float(v) for v in json.loads(f.read_text(encoding="utf-8"))["box"]]
+        return b if len(b) == 4 and b[2] > b[0] and b[3] > b[1] else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def stage_layout(ctx: Context) -> None:
     from . import layout as layout_mod
     # the decision store of the self-cached layout stage: keyed like analyze_layout's own cache entry
     # (incl. LAYOUT_ALGO_VERSION), so a replay never mixes records of another layout algorithm
+    known = known_box(ctx.cfg.competitor)
     key = stage_key("layout", ctx.comp_info.file_hash, ctx.cfg.analysis_params(),
-                    "algo", getattr(layout_mod, "LAYOUT_ALGO_VERSION", 0))
+                    "algo", getattr(layout_mod, "LAYOUT_ALGO_VERSION", 0), *(["known_box", known] if known else []))
     ctx.keys["layout"] = key
-    ctx.layout, ctx.overlays = self_cached_stage(
-        ctx, "layout", key,
-        lambda: layout_mod.analyze_layout(ctx.comp_proxy, ctx.cfg, ctx.cache, ctx.cfg.debug_dir, ctx.dlog), ("layout",))
+    if known:
+        # 4 Dec (Compilation): the app knows the picture band of this competitor (a part cut out of a compilation:
+        # one picture on a black canvas). A dark scene's layout was taken as a "split" (only its lit area the
+        # picture) and half of the Atlanta part became NOT-IN-RAW. The box is given, everything else is measured.
+        from . import picture_retry
+        rx, ry = float(ctx.comp_proxy.ratio[0]), float(ctx.comp_proxy.ratio[1])
+        edges = (known[0] * rx, known[1] * ry, known[2] * rx, known[3] * ry)
+        ctx.layout, ctx.overlays = self_cached_stage(
+            ctx, "layout", key, lambda: picture_retry.forced_layout(ctx, "the picture band the app gave", edges),
+            ("layout",))
+    else:
+        ctx.layout, ctx.overlays = self_cached_stage(
+            ctx, "layout", key,
+            lambda: layout_mod.analyze_layout(ctx.comp_proxy, ctx.cfg, ctx.cache, ctx.cfg.debug_dir, ctx.dlog),
+            ("layout",))
     for n in ctx.layout.notes:
         ctx.dlog.record("layout", "note", note=n)
 

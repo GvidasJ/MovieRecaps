@@ -65,7 +65,8 @@ def make_part_projects(folder: Path, lay: C.Layout, short: Path) -> list[C.Part]
         name = f"{part.index:02d} {C.norm_title(part.title) or 'part'}"
         clip = cut_part(short, part, lay.fps, Path(folder) / "parts_src" / f"{name}.mp4")
         p = flow.new_project("", None, Path(part.movie), None, None, root=root, name=name, competitor_file=clip)
-        p.update(compilation_part={"compilation": str(Path(folder)), "index": part.index, "title": part.title})
+        p.update(compilation_part={"compilation": str(Path(folder)), "index": part.index, "title": part.title,
+                                   "box": list(lay.box)})
         flow.download_step(p, lambda *a: None)
         flow.convert_step(p, lambda *a: None)
         part.project = str(p.folder)
@@ -80,6 +81,10 @@ def edit_part(part: C.Part, frame: Path, topaz_on: str = "pc", enhance_dir: str 
     from . import projects as P
     from .run import JobRun
     p = P.load(part.project)
+    lay_box = (p.data.get("compilation_part") or {}).get("box")
+    comp_file = p.file("competitor")
+    if lay_box and comp_file is not None:        # the picture band the matcher is given (pipeline.known_box)
+        Path(str(comp_file) + ".box.json").write_text(json.dumps({"box": lay_box}), encoding="utf-8")
     p.update(enhance=None)
     p.update(enhance={"name": E.safe_name(p.folder.name), "folder": enhance_dir or str(E.share_dir()),
                       "state": "skipped", "why": "Topaz comes after the edit", "after_edit": True,
