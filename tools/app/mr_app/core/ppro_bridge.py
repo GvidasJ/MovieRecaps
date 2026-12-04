@@ -89,7 +89,7 @@ def alive(max_age: float = ALIVE_S) -> dict | None:
     return d
 
 
-def run(code: str, timeout: float = RUN_WAIT_S, name: str = "job") -> str:
+def run(code: str, timeout: float = RUN_WAIT_S, name: str = "job", close_messages: bool = True) -> str:
     """Run ExtendScript ``code`` inside Premiere; returns the text its last expression gave."""
     d = jobs_dir()
     d.mkdir(parents=True, exist_ok=True)
@@ -104,7 +104,7 @@ def run(code: str, timeout: float = RUN_WAIT_S, name: str = "job") -> str:
     tmp.replace(job)
     t0, seen_busy, next_look = time.time(), time.time(), time.time() + 2
     while time.time() - t0 < timeout:
-        if time.time() >= next_look:
+        if close_messages and time.time() >= next_look:
             next_look = time.time() + 2
             _messages_away()
         if res.exists():
@@ -133,6 +133,8 @@ def run(code: str, timeout: float = RUN_WAIT_S, name: str = "job") -> str:
     raise BridgeError(f"no answer from Premiere in {timeout:.0f} s (a message may be open in Premiere)")
 
 
+import re
+NOT_MESSAGES = re.compile(r"(?i)^(OS_PopupWindow|export|encod|render)")   # 4 Dec: a closed export window = "cancelled"
 MESSAGES: list[str] = []          # Premiere's messages closed during the jobs of this app (titles, newest last)
 _SEEN: dict[int, float] = {}
 
@@ -146,7 +148,7 @@ def _messages_away(after_s: float = 3.0) -> None:
         if not st.running or not st.dialogs:
             return
         for m in ppro_dialogs.messages(st.pid, st.hwnd):
-            if not m["title"] or premiere.PROGRESS.match(m["title"]):
+            if not m["title"] or premiere.PROGRESS.match(m["title"]) or NOT_MESSAGES.search(m["title"]):
                 continue
             first = _SEEN.setdefault(m["hwnd"], time.time())
             if time.time() - first >= after_s:
@@ -157,8 +159,8 @@ def _messages_away(after_s: float = 3.0) -> None:
         pass
 
 
-def run_json(code: str, timeout: float = RUN_WAIT_S, name: str = "job"):
-    text = run(code, timeout, name).strip()
+def run_json(code: str, timeout: float = RUN_WAIT_S, name: str = "job", close_messages: bool = True):
+    text = run(code, timeout, name, close_messages).strip()
     try:
         return json.loads(text)
     except ValueError:

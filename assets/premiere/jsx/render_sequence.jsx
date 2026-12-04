@@ -35,7 +35,7 @@
     R.seconds = (new Date().getTime() - t0) / 1000;
     var ia = new Time(); ia.ticks = oldIn; var ob = new Time(); ob.ticks = oldOut;
     seq.setInPoint(ia.seconds); seq.setOutPoint(ob.seconds);
-    R.ok = new File(RS.out).exists;
+    R.ok = new File(RS.out).exists && String(R.result).indexOf('Error:') !== 0;
     if (!R.ok) R.errors.push('no file was written');
   } catch (e) { R.errors.push(e.toString() + ' (line ' + e.line + ')'); }
   return S(R);

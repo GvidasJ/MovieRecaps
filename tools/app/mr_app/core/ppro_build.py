@@ -264,7 +264,7 @@ def render(prproj: Path, out: Path, first: int = -1, last: int = -1, sequence: s
           "from": first, "to": last}
     code = ("var RS = " + json.dumps(rs) + ";\n$.evalFile(new File("
             + json.dumps(str(jsx_dir() / "render_sequence.jsx").replace("\\", "/")) + "));")
-    return ppro_bridge.run_json(code, timeout, "render")
+    return ppro_bridge.run_json(code, timeout, "render", close_messages=False)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -347,7 +347,12 @@ def ensure_project(project: Path, run_dir: Path | None = None, force: bool = Fal
             if old.get("ok") and old.get("xml_mtime") == xml_m and not force:
                 return dict(old, already=True)
         with _LOCK:
-            rec = _build_checked(project, run_dir, xml, target)
+            was_running = premiere.state().running
+            try:
+                rec = _build_checked(project, run_dir, xml, target)
+            finally:
+                if not was_running:        # 4 Dec: Premiere keeps the media open after a project closes: the
+                    quit_premiere()        #   clean-up round could not make the folder its zip ("in use")
         rec.update(seconds=round(time.time() - t0, 1), xml_mtime=xml_m,
                    built=time.strftime("%Y-%m-%dT%H:%M:%S"))
         if rec.get("ok"):
@@ -414,3 +419,25 @@ def check(p: Plan, back: dict, captions: int, cap_track: int) -> list[str]:
 
 def TPS_FRAME(fps: float) -> float:
     return 254016000000 / fps
+
+
+def quit_premiere(wait_s: float = 60.0) -> bool:
+    """Close Premiere the app started for a build -- only when no project is open in it (nothing of yours)."""
+    import subprocess
+    from . import premiere, ppro_bridge
+    st = premiere.state()
+    if not st.running:
+        return True
+    try:
+        n = int(ppro_bridge.run("app.projects.numProjects", 30, "count").strip() or "1")
+    except Exception:  # noqa: BLE001
+        return False
+    if n:
+        return False
+    subprocess.run(["taskkill", "/PID", str(st.pid)], capture_output=True)
+    t0 = time.time()
+    while time.time() - t0 < wait_s:
+        if not premiere.state().running:
+            return True
+        time.sleep(1)
+    return False
