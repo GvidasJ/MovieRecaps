@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import threading
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
@@ -264,3 +265,152 @@ def render(prproj: Path, out: Path, first: int = -1, last: int = -1, sequence: s
     code = ("var RS = " + json.dumps(rs) + ";\n$.evalFile(new File("
             + json.dumps(str(jsx_dir() / "render_sequence.jsx").replace("\\", "/")) + "));")
     return ppro_bridge.run_json(code, timeout, "render")
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the step of the queue: a ready project in every finished video (share_zip.make calls it before the zip)
+# ---------------------------------------------------------------------------------------------------------------------
+
+_LOCK = threading.Lock()          # one build at a time (two zips in two threads: the second waits)
+CAPTIONS = "2_captions.srt"
+
+
+def wanted() -> bool:
+    import os
+    if os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get("MOVIERECAPS_PREMIERE_TESTS"):
+        return False                       # the tests never start the real Premiere (unless one asks for it)
+    try:
+        from . import settings
+        return bool(getattr(settings.load(), "premiere_direct", True))
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _sha(p: Path) -> str:
+    import hashlib
+    h = hashlib.sha1()
+    with open(p, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def _record(project: Path) -> dict:
+    try:
+        from . import projects as P
+        r = P.load(project).data.get("premiere")
+        return r if isinstance(r, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _save_record(project: Path, rec: dict) -> None:
+    try:
+        from . import projects as P
+        P.load(project).update(premiere=rec)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def target_for(run_dir: Path) -> Path:
+    from . import premiere
+    return premiere.project_for(Path(run_dir) / "1_edit.xml")
+
+
+def ensure_project(project: Path, run_dir: Path | None = None, force: bool = False) -> dict:
+    """The finished video's Premiere project ``<title>.prproj`` in its run folder, built by Premiere itself (when the
+    setting is on and Premiere is installed) and checked by opening it again. Kept as it is when it was built from
+    this very 1_edit.xml and nobody changed it since; a project there that the app did not build (yours) is never
+    touched. The outcome goes into project.json ("premiere"). Never raises."""
+    project = Path(project)
+    run_dir = Path(run_dir) if run_dir else project / "edit"
+    xml = run_dir / "1_edit.xml"
+    t0 = time.time()
+    try:
+        if not wanted():
+            return {"ok": False, "why": "off in Settings"}
+        if not xml.is_file():
+            return {"ok": False, "why": "no 1_edit.xml"}
+        from . import premiere
+        if premiere.find() is None:
+            rec = {"ok": False, "why": "Premiere Pro is not installed on this computer"}
+            _save_record(project, rec)
+            return rec
+        target = target_for(run_dir)
+        old = _record(project)
+        xml_m = round(xml.stat().st_mtime, 3)
+        if target.exists():
+            mine = old.get("file") == target.name and old.get("sha") == _sha(target)
+            if not mine:
+                return {"ok": False, "why": f"{target.name} is there already and was not built by the app: not "
+                                            f"touched", "file": target.name}
+            if old.get("ok") and old.get("xml_mtime") == xml_m and not force:
+                return dict(old, already=True)
+        with _LOCK:
+            rec = _build_checked(project, run_dir, xml, target)
+        rec.update(seconds=round(time.time() - t0, 1), xml_mtime=xml_m,
+                   built=time.strftime("%Y-%m-%dT%H:%M:%S"))
+        if rec.get("ok"):
+            rec["sha"] = _sha(target)
+        _save_record(project, rec)
+        return rec
+    except Exception as e:  # noqa: BLE001 - the zip and the queue go on without it
+        rec = {"ok": False, "why": f"{type(e).__name__}: {e}"[:500], "seconds": round(time.time() - t0, 1)}
+        _save_record(project, rec)
+        return rec
+
+
+def _build_checked(project: Path, run_dir: Path, xml: Path, target: Path) -> dict:
+    from . import ppro_bridge, ppro_captions
+    p = plan(xml)
+    if p.outside:
+        return {"ok": False, "why": "files not in the project folder: " + "; ".join(p.outside)}
+    if target.exists():                        # the app's own, from an older 1_edit.xml (checked by the caller)
+        target.unlink()
+    n_msgs = len(ppro_bridge.MESSAGES)
+    res = build(xml, target)
+    rec = {"file": target.name, "sequence": p.sequence, "clips": sum(len(t) for t in p.video + p.audio),
+           "premiere": (ppro_bridge.alive() or {}).get("host", "")}
+    if not res.get("ok") or res.get("mismatch"):
+        project_op("close", target)
+        rec.update(ok=False, why="; ".join((res.get("errors") or []) + (res.get("mismatch") or []))[:500])
+        return rec
+    project_op("close", target)
+    caps = ppro_captions.read_srt(run_dir / CAPTIONS) if (run_dir / CAPTIONS).is_file() else []
+    cap_track = len(p.video) + 1
+    if caps:
+        tmp = target.with_name(target.stem + ".captions.tmp")
+        r = ppro_captions.add(target, tmp, caps, track=cap_track, sequence=p.sequence, fps=p.fps)
+        tmp.replace(target)
+        rec["captions"] = r["captions"]
+    back = project_op("read", target)
+    project_op("close", target)
+    rec["messages"] = ppro_bridge.MESSAGES[n_msgs:]
+    why = check(p, back, rec.get("captions", 0), cap_track)
+    rec.update(ok=not why, why="; ".join(why)[:500])
+    return rec
+
+
+def check(p: Plan, back: dict, captions: int, cap_track: int) -> list[str]:
+    """The project as Premiere opens it again: no error, no offline media, one sequence of the plan's size, every
+    clip on its frames, every caption there."""
+    why = list(back.get("errors") or [])
+    if back.get("offline"):
+        why.append("media offline in Premiere: " + ", ".join(back["offline"]))
+    seqs = back.get("sequences") or []
+    if len(seqs) != 1:
+        return why + [f"{len(seqs)} sequences in the project"]
+    s = seqs[0]
+    if (s.get("width"), s.get("height")) != (p.width, p.height):
+        why.append(f"sequence {s.get('width')}x{s.get('height')}")
+    if abs(TPS_FRAME(p.fps) - float(s.get("frame_ticks") or 0)) > 1:
+        why.append("sequence frame rate is not the plan's")
+    why += compare(p, {"tracks": s.get("tracks") or {}})
+    got = len((s.get("tracks") or {}).get(f"V{cap_track}", []))
+    if got != captions:
+        why.append(f"{got} captions in Premiere, {captions} written")
+    return why
+
+
+def TPS_FRAME(fps: float) -> float:
+    return 254016000000 / fps

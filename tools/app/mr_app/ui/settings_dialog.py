@@ -166,6 +166,15 @@ class SettingsDialog(QDialog):
         vrow.addWidget(W.label("preview_recreation.mp4 and compare.mp4, only to watch: Off saves about a tenth of "
                                "every edit -- every check of the cuts still runs", "Dim", wrap=True), 1)
         spbox.addLayout(vrow)
+        prow = QHBoxLayout()                                  # 4 Dec: the Premiere project built by Premiere itself
+        prow.addWidget(W.label("Build in Premiere directly", "Dim"))
+        self.pdirect = W.Segmented([("on", "On"), ("off", "Off")],
+                                   "on" if getattr(self.s, "premiere_direct", True) else "off")
+        prow.addWidget(self.pdirect)
+        prow.addWidget(W.label("On: every finished video gets a ready Premiere project (<title>.prproj, all media in "
+                               "the folder, captions as text) -- Premiere opens by itself for a minute to make it. "
+                               "1_edit.xml stays as a backup", "Dim", wrap=True), 1)
+        spbox.addLayout(prow)
         g.addLayout(spbox, r, 1)
         r += 1
         # 7 Nov: the finished projects -- only the scene of the RAW, one zip each
@@ -462,6 +471,7 @@ class SettingsDialog(QDialog):
         s.cache_clean = self.cclean.value == "on"
         s.one_at_a_time = self.one.value == "on"          # 7 Nov
         s.check_videos = self.checkv.value == "on"
+        s.premiere_direct = self.pdirect.value == "on"   # 4 Dec
         s.scene_only = self.scene.value == "on"
         s.one_zip = self.onezip.value == "on"
         s.work_on_share = self.onshare.value == "on"

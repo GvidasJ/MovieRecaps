@@ -157,7 +157,9 @@ def _free_name(project: Path) -> Path:
 
 def _skipped(f: Path) -> bool:
     n = f.name.lower()
-    return n in NEVER_NAMES or f.suffix.lower() in NEVER or n.endswith(".zip.tmp") or ".part" in f.suffixes
+    return n in NEVER_NAMES or f.suffix.lower() in NEVER or n.endswith(".zip.tmp") or ".part" in f.suffixes or (
+        # 4 Dec: Premiere's own auto-saves of a project that stayed open, and a build's half-written captions file
+        f.parent.name.lower() == "adobe premiere pro auto-save" or n.endswith(".captions.tmp"))
 
 
 def _inside(p: Path, folder: Path) -> Path | None:
@@ -319,14 +321,34 @@ def members(project: Path, run_dir: Path | None = None,
     return put, left
 
 
+def _built_project(project: Path, run_dir: Path | None) -> str:
+    """The name of the run's Premiere project when the app built and checked it (project.json "premiere"), else ''."""
+    try:
+        rec = _project_data(project).get("premiere")
+        if isinstance(rec, dict) and rec.get("ok") and rec.get("file") and run_dir and \
+                (Path(run_dir) / rec["file"]).is_file():
+            return str(rec["file"])
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
 def how_to(project: Path, put: list[tuple[Path, str]], left: list[tuple[Path, str]],
            run_dir: Path | None = None, light: dict | None = None) -> str:
     run = Path(run_dir).name if run_dir else "edit"          # (a Just cuts project's run folder is "cuts")
-    lines = [f"{project.name}", "", "HOW TO OPEN", "",
-             "1. Unzip this anywhere (it keeps the project's own folders: edit, logs ...).",
-             f"2. In Premiere: File > Import, pick {run}\\1_edit.xml (or open a .prproj when there is one).",
-             f"3. Every file the edit plays is in this folder ({run}\\extras\\media: the RAW or its piece, its sound,",
-             "   the frame, the watermark, the song). When Premiere asks where one is, point it at that folder.", ""]
+    built = _built_project(project, run_dir)            # 4 Dec: the project Premiere built itself
+    if built:
+        lines = [f"{project.name}", "", "HOW TO OPEN", "",
+                 "1. Unzip this anywhere (it keeps the project's own folders: edit, logs ...).",
+                 f"2. Double-click {run}\\{built} -- it opens in Premiere Pro 2024 (24.0) or newer, with every clip,",
+                 "   the captions and the sound in place. All its files are inside this folder.",
+                 f"3. {run}\\1_edit.xml is only a backup (File > Import in Premiere, if the project ever fails).", ""]
+    else:
+        lines = [f"{project.name}", "", "HOW TO OPEN", "",
+                 "1. Unzip this anywhere (it keeps the project's own folders: edit, logs ...).",
+                 f"2. In Premiere: File > Import, pick {run}\\1_edit.xml (or open a .prproj when there is one).",
+                 f"3. Every file the edit plays is in this folder ({run}\\extras\\media: the RAW or its piece, its sound,",
+                 "   the frame, the watermark, the song). When Premiere asks where one is, point it at that folder.", ""]
     if left:
         lines += ["LEFT OUT (not in this zip):"]
         for f, why in left:
@@ -633,6 +655,11 @@ def make(project: Path, run_dir: Path | None = None, leave_unplayed: bool = True
         run_dir = Path(run_dir) if run_dir else project / "edit"
         if not (run_dir / "1_edit.xml").is_file() or not drive_ok(project):
             return None
+        try:                                             # 4 Dec: the ready Premiere project goes into the zip
+            from . import ppro_build                     #   (Settings -> Build in Premiere directly; never raises)
+            ppro_build.ensure_project(project, run_dir)
+        except Exception:  # noqa: BLE001
+            pass
         put, left = members(project, run_dir, leave_unplayed)
         z = zip_path(project)
         if z.exists() and _owner(z) not in ("", project.name):

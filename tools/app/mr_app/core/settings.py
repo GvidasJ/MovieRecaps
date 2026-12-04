@@ -61,6 +61,8 @@ class Settings:
     one_zip: bool = True               # 7 Nov: an uploaded (or week-old) project becomes one zip, its folder goes
     match_normal: bool = True          # (18 Nov: not read any more -- the edit is always matched on the normal RAW;
     #                                    kept so that an older settings.json and an older app stay as they are)
+    premiere_direct: bool = True       # 4 Dec: "Build in Premiere directly" -- a ready <title>.prproj in every finished
+                                       #   project (core.ppro_build), built by Premiere itself before the zip
     work_on_share: bool = True         # 8 Nov: a new video's project is made right in "Save projects to", also over
                                        #   the network (the laptop): nothing in this computer's downloads folder
     extra: dict = field(default_factory=dict, repr=False, compare=False)   # keys of the file this version does not know
@@ -120,7 +122,7 @@ def _valid(name: str, v: Any, default: Any) -> Any:
         m = str(v).strip().lower() if isinstance(v, str) else ""
         return m if m in MACHINES else default
     if name in ("animations", "intro", "torrent_keep_sharing", "console_open", "cache_clean", "one_at_a_time",
-                "check_videos", "scene_only", "one_zip", "match_normal", "work_on_share"):
+                "check_videos", "scene_only", "one_zip", "match_normal", "work_on_share", "premiere_direct"):
         return v if isinstance(v, bool) else default
     if name in ("enhance_send", "enhance_topaz"):
         return v if isinstance(v, bool) or v is None else default
