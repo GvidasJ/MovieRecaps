@@ -316,6 +316,21 @@ def finish(folder: Path, zip_it: bool = True, build: bool = True) -> dict:
         st = T.caption_style(samples)
         rep["caption_style"] = {"font": Path(st.font).name, "size": st.size, "outline": st.stroke,
                                 "centre_x": st.cx, "baseline": st.baseline, "match": round(st.score, 3)}
+        # 4 Dec: the words as the competitor wrote them (its punctuation and capitals: "God!" not "God"), read from
+        # its own frame, when they read like the same words; else the edit's
+        import difflib
+        rows = (int(st.baseline - st.size * 1.2), int(st.baseline + st.size * 0.5))
+        fixed = 0
+        for c in caps:
+            try:
+                im = T.to_canvas(C.frame_rgb(short, int((c.start + c.end) / 2 * lay.fps), lay.fps))
+                seen, _items = C.ocr_text(im[max(0, rows[0]):rows[1], band[0]:band[2]])
+                if seen and seen != c.text and difflib.SequenceMatcher(
+                        None, C.norm_title(seen), C.norm_title(c.text)).ratio() >= 0.8:
+                    c.text, fixed = seen, fixed + 1
+            except Exception:  # noqa: BLE001
+                pass
+        rep["captions_as_competitor"] = fixed
         clips = []
         for k, c in enumerate(caps):
             png = T.caption_png(c.text, st, media / f"caption_{k + 1:03d}.png")

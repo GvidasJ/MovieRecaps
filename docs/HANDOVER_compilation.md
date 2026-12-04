@@ -104,6 +104,42 @@ exact tick).
   Gump (1994), Fences (2016) -- any file whose name holds the title's words (e.g. `Forrest.Gump.1994.1080p...mkv`).
 - **A test compilation made from your RAWs** (`tools\compilation_test\make_test_compilation.py`, the Oscars
   layout: black canvas, headline, picture band, captions of the real dialogue, title under the picture; 26 s, 24
-  fps; Atlanta S03E08, Scrubs S02E12, The Office "Search Committee"; in `D:\hc	estcomp`): split into exactly the
+  fps; Atlanta S03E08, Scrubs S02E12, The Office "Search Committee"; in `D:\hc\testcomp`): split into exactly the
   3 parts it was made of (part ends on frames 204 and 408 = 8.5 s and 17.0 s, exact), headline read, all 3 movie
   files found on this PC.
+
+## Step 7 -- Compilation: parts edited, joined, built, zipped, checked
+
+**How it works now (the new page "Compilation", on the Match cuts tab next to Queue and Learn):** paste Shorts
+links (one per line), press Add. One after another: download -> split into parts -> find each movie on this PC ->
+every part becomes a normal project of the app inside the compilation's folder (`parts\NN <title>`; competitor =
+that part, cut on its exact frames; RAW = the movie, a hard link, no copy) -> each part's edit (60 fps, the same
+matching as your single-RAW videos) -> Topaz once per part (the app's own Topaz worker, PC or laptop) -> the swap ->
+the parts joined into one timeline -> the Premiere project -> the zip. A missing movie: the part shows **"need the
+movie file: <title>"** in red with a button **"Add the movie file..."**; the compilation goes on when you give it.
+
+The joined timeline: V1 the pictures, V2 the frame (the Short's own black canvas with a hole for the picture), then
+the headline, the titles and the captions on their own tracks; A1 the sound.
+- **Headline and titles** are taken from the Short itself (white letters on its black background -> a transparent
+  picture): the same letters, size, colour and place, to the pixel.
+- **Captions**: the words and times come from each part's edit; their LOOK is measured on the competitor: every
+  condensed / caption font on this PC is drawn with the same words and the best match wins, then its size, outline
+  and place. Test: it found the right font (Oswald Medium) and the exact size (58) by itself. The text keeps the
+  competitor's own punctuation and capitals (read from its frame). In a compilation the captions are pictures in the
+  competitor's look, not your POPW Premiere text (that would not be 1:1).
+
+**The checker** (`core\compilation_check.py`): Premiere renders the built project; every competitor frame is compared
+with the copy's frame at the same moment: the picture (same source frame, not the frame before / after), every cut
+on the same frame, the headline and title areas (pixel difference), the captions (on / off on the same frame +-1,
+letters overlapping), the sound (offset and likeness).
+
+**First full test** (the test compilation, real Topaz, `D:\hc\cmp1`): all 3 part edits PASS (155-190 s each), real
+Topaz on all 3 parts (7-14 min each), joined, Premiere project built, zip 891 MB. The checker: headline PASS
+(difference 0.38 of 255), titles PASS (0.10); the PICTURE did not pass -- it found the cause: my split measured the
+picture band 4 % too tall (the titles under it change from part to part and counted as "moving picture"), and the
+edit enlarges every clip to cover its frame's hole -> every clip 4 % too big. Fixed (the band is now exact: 508-1432,
+as made). Also fixed: two captions overlapping on one track (Premiere cut one short).
+
+Found on the way, important for you: **`work\cache` points to `D:\mr_cache`, and that folder was gone** (deleted to
+free space?). Every edit on this PC stopped at once ("Cannot create a file when that file already exists"). I made
+the empty folder again and the app now makes it again by itself.
