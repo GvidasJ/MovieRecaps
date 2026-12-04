@@ -143,3 +143,31 @@ as made). Also fixed: two captions overlapping on one track (Premiere cut one sh
 Found on the way, important for you: **`work\cache` points to `D:\mr_cache`, and that folder was gone** (deleted to
 free space?). Every edit on this PC stopped at once ("Cannot create a file when that file already exists"). I made
 the empty folder again and the app now makes it again by itself.
+
+**Second and third full runs** (`D:\hc\cmp2`, `D:\hc\cmp3`, real Topaz each time, about 45 minutes each):
+- Found and fixed: the test Short's picture starts 0.062 s after its sound (normal for mp4). Cutting a part "by frame
+  number at 24 fps" shifted it 2 frames, and its sound was cut from 0 s: every part 2 frames late, sound 140 ms off.
+  Parts are now cut and read by their decoded frame number, the sound from the picture's own start (checked: the
+  part's frame k is exactly the Short's frame first+k, all along).
+- Run 3, checker: **headline PASS** (difference 0.38 of 255), **titles PASS** (0.09), the caption font and size
+  found right (Oswald Medium 58), **cuts: 6 of 8 on the very same frame** (203, 212, 299, 333, 502, 621).
+- **Not the same yet** (the checker says FAIL, and why):
+  1. **Atlanta's first shot** (a very dark scene, frames 0-106): the copy shows another picture. The matcher found
+     no anchor in the first second of that dark shot (its log: the first anchor at frame 30) and the shot was
+     placed wrong. Dark scenes are a known weak spot of the picture search; the single-RAW flow would have
+     marked it the same way.
+  2. **One part border 2 frames early** (the copy changes to The Office at frame 405, the competitor at 407) and
+     **two extra cuts inside the Office part** (434, 466): part of that part plays another moment of the episode.
+  3. Because of 1 and 2: the sound check (100 ms, likeness 0.64) and the caption check (captions over a wrong
+     picture read differently) fail too; on the parts that are right the captions sit on the same frames.
+  4. The caption OUTLINE is measured 6 px where the test video used 4 (ffmpeg's and Premiere's outlines are drawn
+     differently); the letters themselves overlap the competitor's well.
+- The Premiere project of the compilation was built and checked (40 clips: 3 parts, frame, headline, titles, 21
+  captions; no message) and the zip made (892 MB).
+
+## Tests
+
+- All app tests: **1556 passed, 14 skipped** (full suite, GPU hidden, after all of today's changes). New:
+  `test_ppro_build_4dec.py` (6), `test_compilation_4dec.py` (8). Two old tests were out of date and are updated
+  (`test_tabs.py`: the new Compilation page; `test_uploads.py`: LeoKnowsYou replaced LouLaughs on 26 Nov).
+- The match_cuts tool was not changed today.
