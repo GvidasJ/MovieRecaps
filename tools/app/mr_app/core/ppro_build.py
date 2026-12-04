@@ -1,0 +1,224 @@
+"""Build a video's Premiere project inside Premiere itself (4 Dec 2026, "build the Premiere project directly").
+
+The owner: "a ready .prproj my friend can open with a double-click: all media inside the project folder with
+relative paths, the 60 fps sequence built, every clip playing the Topaz-enhanced picture, captions ... titles and
+music on their tracks. No After Effects anywhere. 1_edit.xml stays only as a backup."
+
+How (the way of his commentary setup, D:\\_video_creation): Premiere runs our scripts through the MovieRecaps bridge
+(ppro_bridge.py). The edit is read from the run's own 1_edit.xml (what every flow writes -- the normal single-RAW
+flow and a Compilation alike -- after the Topaz swap it plays the enhanced picture), never imported as XML:
+
+1. ``plan(xml)``: every clip of every track (frames at the sequence's rate), its framing (FCP7 "center" is a
+   fraction of the SOURCE picture: Premiere's Position px = sequence centre + horiz * source width ...), opacity,
+   blend (texturize = Overlay = 15), audio level; the media mapped to files inside the run folder
+   (extras\\media\\<name>, the enhanced picture) so the project only points inside the project folder;
+2. a copy of the empty Premiere 2024 project (assets\\premiere\\empty_project.prproj) as ``<title>.prproj`` in the
+   run folder; Premiere opens it, ``build_edit.jsx`` imports the media, makes the sequence (size, 60 fps), places
+   every clip on its exact tick, sets framing / blend / levels, saves;
+3. the captions (2_captions.srt) as styled text graphics: ``ppro_captions.add`` writes them into the saved project
+   (the commentary setup's prproj_caps_build way, the POPW style donor), then Premiere opens it again and reads
+   every clip back (``check``): the saved project must open without a message and hold what the plan says.
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import time
+import urllib.parse
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import paths
+
+OVERLAY = 15                   # Premiere's Opacity > Blend Mode value for Overlay (night 10: 19 / 15 in a saved project)
+BIN = "MovieRecaps media"
+
+
+class BuildError(RuntimeError):
+    pass
+
+
+def jsx_dir() -> Path:
+    return paths.assets_dir() / "premiere" / "jsx"
+
+
+def _url_to_path(url: str) -> Path:
+    u = urllib.parse.unquote(url)
+    for pre in ("file://localhost/", "file:///", "file://"):
+        if u.startswith(pre):
+            u = u[len(pre):]
+            break
+    return Path(u)
+
+
+def _rate(el) -> float:
+    tb = float(el.findtext("rate/timebase") or 0)
+    return tb * 1000 / 1001 if (el.findtext("rate/ntsc") or "").upper() == "TRUE" else tb
+
+
+def _local(src: Path, xml_dir: Path) -> Path:
+    """The media file inside the run folder: the XML's own path when it is inside, else the same name under
+    extras\\media (a run folder moved or unzipped elsewhere), else the XML's path (outside: reported)."""
+    try:
+        src.resolve().relative_to(xml_dir.parent.resolve())
+        if src.is_file():
+            return src
+    except (ValueError, OSError):
+        pass
+    for cand in (xml_dir / "extras" / "media" / src.name, xml_dir / src.name, xml_dir.parent / src.name):
+        if cand.is_file():
+            return cand
+    return src
+
+
+@dataclass
+class Plan:
+    project: str = ""
+    sequence: str = ""
+    width: int = 1080
+    height: int = 1920
+    fps: float = 60.0
+    duration: int = 0
+    sample_rate: int = 48000
+    media: list = field(default_factory=list)
+    video: list = field(default_factory=list)
+    audio: list = field(default_factory=list)
+    first_video: str = ""
+    outside: list = field(default_factory=list)       # media the XML points to outside the run folder
+
+    def js(self) -> dict:
+        d = dict(self.__dict__)
+        d["bin"] = BIN
+        d.pop("outside", None)
+        return d
+
+
+def plan(xml: Path) -> Plan:
+    xml = Path(xml).resolve()            # Premiere is handed absolute paths only (a relative one: "File Import Failure")
+    root = ET.parse(xml).getroot()
+    seq = root.find(".//sequence")
+    if seq is None:
+        raise BuildError(f"{xml.name} has no sequence")
+    p = Plan(sequence=seq.findtext("name") or xml.stem, fps=_rate(seq) or 60.0,
+             duration=int(float(seq.findtext("duration") or 0)))
+    sc = seq.find("media/video/format/samplecharacteristics")
+    if sc is not None:
+        p.width = int(sc.findtext("width") or 1080)
+        p.height = int(sc.findtext("height") or 1920)
+    files: dict[str, dict] = {}                 # file id -> {id, path, w, h}
+    for f in root.iter("file"):
+        fid = f.get("id")
+        if fid and f.findtext("pathurl"):
+            src = _url_to_path(f.findtext("pathurl"))
+            loc = _local(src, xml.parent)
+            w = f.findtext("media/video/samplecharacteristics/width")
+            h = f.findtext("media/video/samplecharacteristics/height")
+            files[fid] = {"id": fid, "path": str(loc).replace("\\", "/"), "w": float(w) if w else None,
+                          "h": float(h) if h else None, "name": f.findtext("name") or loc.name}
+            if not loc.is_file():
+                p.outside.append(str(src))
+    used: dict[str, dict] = {}
+    for kind, out in (("video", p.video), ("audio", p.audio)):
+        for t in seq.findall(f"media/{kind}/track"):
+            clips = []
+            for c in t.findall("clipitem"):
+                f = c.find("file")
+                fid = f.get("id") if f is not None else None
+                if fid not in files:
+                    continue
+                used[fid] = files[fid]
+                d = {"media": fid, "start": int(float(c.findtext("start"))), "end": int(float(c.findtext("end"))),
+                     "in": int(float(c.findtext("in") or 0)), "enabled": (c.findtext("enabled") or "TRUE") != "FALSE"}
+                name = files[fid]["name"].lower()
+                d["still"] = name.endswith((".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".psd"))
+                if kind == "video":
+                    _motion(c, d, files[fid], p)
+                    if (c.findtext("compositemode") or "").strip() == "texturize":
+                        d["blend"] = OVERLAY
+                else:
+                    for eff in c.iter("effect"):
+                        if eff.findtext("effectid") == "audiolevels":
+                            for par in eff.findall("parameter"):
+                                if par.findtext("parameterid") == "level" and par.findtext("value"):
+                                    d["level"] = float(par.findtext("value"))
+                clips.append(d)
+            out.append(clips)
+    while p.video and not p.video[-1]:
+        p.video.pop()
+    while p.audio and not p.audio[-1]:
+        p.audio.pop()
+    p.media = [{"id": k, "path": v["path"]} for k, v in used.items()]
+    first = next((c for tr in p.video for c in tr if not c["still"]), None) or next((c for tr in p.video for c in tr), None)
+    if first is None:
+        raise BuildError(f"{xml.name} has no picture")
+    p.first_video = first["media"]
+    if not p.duration:
+        p.duration = max(c["end"] for tr in p.video + p.audio for c in tr)
+    return p
+
+
+def _motion(c, d: dict, f: dict, p: Plan) -> None:
+    for eff in c.iter("effect"):
+        eid = eff.findtext("effectid")
+        for par in eff.findall("parameter"):
+            pid = par.findtext("parameterid")
+            if eid == "basic" and pid == "scale" and par.findtext("value"):
+                d["scale"] = float(par.findtext("value"))
+            elif eid == "basic" and pid == "rotation" and par.findtext("value"):
+                r = float(par.findtext("value"))
+                if r:
+                    d["rotation"] = r
+            elif eid == "basic" and pid == "center":
+                hz = float(par.findtext("value/horiz") or 0)
+                vt = float(par.findtext("value/vert") or 0)
+                sw, sh = f.get("w") or p.width, f.get("h") or p.height
+                d["pos"] = [p.width / 2 + hz * sw, p.height / 2 + vt * sh]
+            elif eid == "opacity" and pid == "opacity" and par.findtext("value"):
+                d["opacity"] = float(par.findtext("value"))
+
+
+def new_project(prproj: Path) -> Path:
+    """A fresh project file (a byte copy of Premiere 2024's own empty project), never over an existing one."""
+    from . import premiere
+    prproj = Path(prproj)
+    if prproj.exists():
+        raise BuildError(f"{prproj.name} exists already")
+    prproj.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(premiere.template(), prproj)
+    return prproj
+
+
+def build(xml: Path, prproj: Path, save: bool = True, timeout: float = 900.0) -> dict:
+    """Premiere builds the edit of ``xml`` into ``prproj`` (made fresh when missing). Returns the read-back."""
+    from . import ppro_bridge
+    p = plan(xml)
+    if p.outside:
+        raise BuildError("these files are not in the run folder: " + "; ".join(p.outside))
+    prproj = Path(prproj)
+    if not prproj.exists():
+        new_project(prproj)
+    p.project = str(prproj.resolve()).replace("\\", "/")
+    ppro_bridge.ensure_running(prproj)
+    code = ("var PLAN = " + json.dumps(p.js()) + ";\nPLAN.save = " + ("true" if save else "false") + ";\n"
+            "$.evalFile(new File(" + json.dumps(str(jsx_dir() / "build_edit.jsx").replace("\\", "/")) + "));")
+    res = ppro_bridge.run_json(code, timeout, "build")
+    res["plan"] = {"video": [len(t) for t in p.video], "audio": [len(t) for t in p.audio]}
+    res["mismatch"] = compare(p, res)
+    return res
+
+
+def compare(p: Plan, res: dict) -> list[str]:
+    """Every planned clip read back from Premiere on the same frames (start, end, source in)."""
+    out = []
+    for kind, tracks in (("V", p.video), ("A", p.audio)):
+        for i, clips in enumerate(tracks):
+            got = res.get("tracks", {}).get(f"{kind}{i + 1}", [])
+            if len(got) != len(clips):
+                out.append(f"{kind}{i + 1}: {len(got)} clips in Premiere, {len(clips)} planned")
+            for c, g in zip(sorted(clips, key=lambda c: c["start"]), got):
+                if abs(g[0] - c["start"]) > 0.01 or abs(g[1] - c["end"]) > 0.01 or (
+                        not c["still"] and abs(g[2] - c["in"]) > 0.01):
+                    out.append(f"{kind}{i + 1} {c['start']}-{c['end']} in {c['in']}: Premiere has "
+                               f"{g[0]}-{g[1]} in {g[2]}")
+    return out
