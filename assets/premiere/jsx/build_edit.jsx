@@ -62,7 +62,7 @@
     clearTracks();
     app.project.activeSequence = seq;
     // enough tracks (QE: the only way to add tracks from a script)
-    var needV = PLAN.video.length, needA = PLAN.audio.length;
+    var needV = PLAN.video.length + (PLAN.extra_video || 0), needA = PLAN.audio.length;   // empty tracks on top: captions, titles
     if (seq.videoTracks.numTracks < needV || seq.audioTracks.numTracks < needA) {
       app.enableQE();
       var qs = qe.project.getActiveSequence();

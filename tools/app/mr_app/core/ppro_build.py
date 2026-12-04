@@ -85,6 +85,7 @@ class Plan:
     video: list = field(default_factory=list)
     audio: list = field(default_factory=list)
     first_video: str = ""
+    extra_video: int = 2                              # empty video tracks on top: captions, then titles
     outside: list = field(default_factory=list)       # media the XML points to outside the run folder
 
     def js(self) -> dict:
@@ -196,10 +197,13 @@ def build(xml: Path, prproj: Path, save: bool = True, timeout: float = 900.0) ->
     if p.outside:
         raise BuildError("these files are not in the run folder: " + "; ".join(p.outside))
     prproj = Path(prproj)
-    if not prproj.exists():
+    fresh = not prproj.exists()
+    if fresh:
         new_project(prproj)
     p.project = str(prproj.resolve()).replace("\\", "/")
     ppro_bridge.ensure_running(prproj)
+    if fresh:          # an older project of that name may still be open in Premiere (its file gone): not that one
+        project_op("close", prproj)
     code = ("var PLAN = " + json.dumps(p.js()) + ";\nPLAN.save = " + ("true" if save else "false") + ";\n"
             "$.evalFile(new File(" + json.dumps(str(jsx_dir() / "build_edit.jsx").replace("\\", "/")) + "));")
     res = ppro_bridge.run_json(code, timeout, "build")
@@ -222,3 +226,41 @@ def compare(p: Plan, res: dict) -> list[str]:
                     out.append(f"{kind}{i + 1} {c['start']}-{c['end']} in {c['in']}: Premiere has "
                                f"{g[0]}-{g[1]} in {g[2]}")
     return out
+
+
+def project_op(op: str, prproj: Path, save: bool = False, timeout: float = 600.0) -> dict:
+    """open / close / read a project through the bridge (project_ops.jsx)."""
+    from . import ppro_bridge
+    ops = {"op": op, "project": str(Path(prproj).resolve()).replace("\\", "/"), "save": save}
+    code = ("var OPS = " + json.dumps(ops) + ";\n$.evalFile(new File("
+            + json.dumps(str(jsx_dir() / "project_ops.jsx").replace("\\", "/")) + "));")
+    return ppro_bridge.run_json(code, timeout, op)
+
+
+def h264_preset() -> Path | None:
+    """Premiere's own "Match Source - High bitrate" H.264 preset (its install folder; the laptop's may differ)."""
+    from . import premiere
+    exe = premiere.find()
+    if exe is None:
+        return None
+    d = exe.parent / "MediaIO" / "systempresets" / "4E49434B_48323634"
+    for name in ("01 - Match Source - High bitrate.epr", "00 - Match Source - High bitrate.epr"):
+        if (d / name).is_file():
+            return d / name
+    found = sorted(d.glob("*High bitrate.epr")) if d.is_dir() else []
+    return found[0] if found else None
+
+
+def render(prproj: Path, out: Path, first: int = -1, last: int = -1, sequence: str = "",
+           timeout: float = 3600.0) -> dict:
+    """Premiere renders the project's sequence (frames ``first``..``last``, or all) to ``out`` (H.264)."""
+    from . import ppro_bridge
+    preset = h264_preset()
+    if preset is None:
+        raise BuildError("Premiere's H.264 preset was not found")
+    rs = {"project": str(Path(prproj).resolve()).replace("\\", "/"), "sequence": sequence,
+          "preset": str(preset), "out": str(Path(out).resolve()),     # Windows paths: with "/" Premiere says "Unknown Error"
+          "from": first, "to": last}
+    code = ("var RS = " + json.dumps(rs) + ";\n$.evalFile(new File("
+            + json.dumps(str(jsx_dir() / "render_sequence.jsx").replace("\\", "/")) + "));")
+    return ppro_bridge.run_json(code, timeout, "render")
