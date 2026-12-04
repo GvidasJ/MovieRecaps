@@ -75,9 +75,25 @@ def probe(path: Path) -> dict:
             "frames": int(s.get("nb_read_packets") or 0)}
 
 
+def stream_starts(path: Path) -> tuple[float, float]:
+    """(the picture's first time, the sound's first time) in seconds."""
+    r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,start_time", "-of", "json",
+                        str(path)], capture_output=True, text=True, timeout=120)
+    v = a = 0.0
+    for s in json.loads(r.stdout).get("streams", []):
+        t = float(s.get("start_time") or 0)
+        if s.get("codec_type") == "video":
+            v = t
+        elif s.get("codec_type") == "audio":
+            a = t
+    return v, a
+
+
 def _gray_frames(path: Path, w: int, h: int) -> np.ndarray:
+    # frames in their decoded order, none added or dropped (4 Dec: the frame numbers are the file's own)
     raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-vf", f"scale={w}:{h}:flags=area",
-                          "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True, timeout=1800).stdout
+                          "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+                         capture_output=True, timeout=1800).stdout
     return np.frombuffer(raw, np.uint8).reshape(-1, h, w)
 
 
@@ -85,8 +101,9 @@ def frame_rgb(path: Path, index: int, fps: float) -> np.ndarray:
     """One frame of the file at full size (RGB), by its number (the frame's own time, then the first decoded)."""
     p = probe(path)
     n = p["width"] * p["height"] * 3
+    vs, _as = stream_starts(path)          # (frame n is shown at the picture's first time + n / fps)
     for back in range(8):                  # (past the file's last frame: the frame before it)
-        t = max(0.0, (index - back + 0.5) / fps)
+        t = max(0.0, vs + (index - back + 0.5) / fps)
         raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{t:.4f}", "-i", str(path), "-frames:v", "1",
                               "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, timeout=300).stdout
         if len(raw) >= n:

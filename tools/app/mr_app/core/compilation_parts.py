@@ -28,13 +28,17 @@ SEQ_W, SEQ_H, SEQ_FPS = 1080, 1920, 60
 
 
 def cut_part(short: Path, part: C.Part, fps: float, out: Path) -> Path:
+    """4 Dec: frames picked by their DECODED number (no frame-rate re-timing: a Short whose picture starts 0.062 s
+    after its sound lost 2 frames that way) and the sound cut from the picture's own start (+ the frame's time)."""
     a, b = part.first, part.last + 1
     out.parent.mkdir(parents=True, exist_ok=True)
+    vs, as_ = C.stream_starts(short)
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(short),
-                    "-vf", f"trim=start_frame={a}:end_frame={b},setpts=PTS-STARTPTS",
-                    "-af", f"atrim=start={a / fps:.6f}:end={b / fps:.6f},asetpts=PTS-STARTPTS",
-                    "-c:v", "libx264", "-crf", "10", "-preset", "medium", "-pix_fmt", "yuv420p",
-                    "-r", f"{fps:g}", "-c:a", "aac", "-b:a", "256k", str(out)], check=True, timeout=3600)
+                    "-vf", f"select='between(n\\,{a}\\,{b - 1})',setpts=N/({fps:g}*TB)",
+                    "-af", f"atrim=start={vs - as_ + a / fps:.6f}:duration={(b - a) / fps:.6f},asetpts=PTS-STARTPTS",
+                    "-fps_mode", "passthrough", "-c:v", "libx264", "-crf", "10", "-preset", "medium",
+                    "-pix_fmt", "yuv420p", "-video_track_timescale", "24000" if abs(fps - 24) < 0.01 else "90000",
+                    "-c:a", "aac", "-b:a", "256k", str(out)], check=True, timeout=3600)
     return out
 
 

@@ -32,7 +32,7 @@ CAPTION_IOU = 0.6
 def frames(path: Path, fps: float | None = None, gray: bool = False) -> np.ndarray:
     vf = f"scale={CW}:{CH}:flags=area" + (f",fps={fps}" if fps else "")
     pix, ch = ("gray", 1) if gray else ("rgb24", 3)
-    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-vf", vf, "-f", "rawvideo", "-pix_fmt", pix, "-"],
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-vf", vf, "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", pix, "-"],
                          capture_output=True, timeout=3600).stdout
     a = np.frombuffer(raw, np.uint8)
     return a.reshape(-1, CH, CW) if ch == 1 else a.reshape(-1, CH, CW, 3)
