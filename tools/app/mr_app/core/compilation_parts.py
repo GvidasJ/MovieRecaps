@@ -13,9 +13,11 @@
 from __future__ import annotations
 
 import copy
-import re
 import json
+import os
+import re
 import subprocess
+import threading
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -62,7 +64,9 @@ def make_part_projects(folder: Path, lay: C.Layout, short: Path) -> list[C.Part]
     for part in lay.parts:
         if part.state != "ready" or (part.project and Path(part.project).is_dir()):
             continue
-        name = f"{part.index:02d} {C.norm_title(part.title) or 'part'}"
+        # 5 Dec: the Short's id in the part's name -- its Topaz piece is named after it (the laptop's and the PC's
+        # "2026-12-05_01-batman" pieces of two compilations were the same name)
+        name = f"{part.index:02d} {C.norm_title(part.title) or 'part'} {short_id(folder)}".strip()
         clip = cut_part(short, part, lay.fps, Path(folder) / "parts_src" / f"{name}.mp4")
         p = flow.new_project("", None, Path(part.movie), None, None, root=root, name=name, competitor_file=clip)
         p.update(compilation_part={"compilation": str(Path(folder)), "index": part.index, "title": part.title,
@@ -74,13 +78,40 @@ def make_part_projects(folder: Path, lay: C.Layout, short: Path) -> list[C.Part]
     return lay.parts
 
 
-def edit_part(part: C.Part, frame: Path, topaz_on: str = "pc", enhance_dir: str = "") -> dict:
-    """The part's edit, as the queue's row does it (no piece before the edit; the piece is cut after it)."""
+# 5 Dec: a compilation is 1:1 -- the edit's own "nicer" rules are off for its parts: no mini cuts joined into the
+# clip before (Batman: 12 fast cuts became 3 clips), no pause cut out, the competitor's framing on every clip (no
+# "keep the previous framing" under 250 px), its mirror kept, a moment it plays twice kept twice
+ONE_TO_ONE_ARGS = ["--min-clip", "0", "--keep-silence", "--min-move", "0", "--mirror", "--allow-repeats"]
+# 5 Dec: only the scene's piece of the movie stays in the part (Batman kept the whole 1.6 GB movie: "the shift
+# 23310.787 is not whole on its scale"): the scene +- KEEP_MARGIN_S, cut on its exact frame when no keyframe fits
+KEEP_MARGIN_S = 20.0
+ONE_TO_ONE_ENV = {"MATCH_CUTS_KEEP_PIECE": "1", "MATCH_CUTS_NO_KEEP_PIECE": "", "MATCH_CUTS_KEEP_EXACT_CUT": "1",
+                  "MATCH_CUTS_KEEP_MARGIN_S": f"{KEEP_MARGIN_S:g}", "MATCH_CUTS_KEEP_MIN_RAW_S": "60",
+                  "MATCH_CUTS_KEEP_SHARE": "0.9"}
+TOPAZ_DIR = "topaz"           # 5 Dec: the compilation's own Enhance folder (nobody else's worker looks in it)
+
+
+def short_id(folder: Path) -> str:
+    n = Path(folder).name
+    return n.split("_Compilation ", 1)[1].strip() if "_Compilation " in n else ""
+
+
+def topaz_dir(folder: Path) -> Path:
+    d = Path(folder) / TOPAZ_DIR
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def edit_part(part: C.Part, frame: Path, topaz_on: str = "", enhance_dir: str = "") -> dict:
+    """The part's edit, as the queue's row does it (no piece before the edit; the piece is cut after it:
+    ``send_piece``). 5 Dec: 1:1 (ONE_TO_ONE_ARGS), only the scene's piece of the movie (ONE_TO_ONE_ENV), its Topaz
+    on THIS computer (``topaz_on``: this computer's kind; ``enhance_dir``: the compilation's own topaz folder)."""
     from . import enhance as E
     from . import flow
     from . import projects as P
     from .run import JobRun
     p = P.load(part.project)
+    topaz_on = topaz_on or E._kind(None)                 # noqa: SLF001 - "pc" / "laptop": this computer
     lay_box = (p.data.get("compilation_part") or {}).get("box")
     comp_file = p.file("competitor")
     if lay_box and comp_file is not None:        # the picture band the matcher is given (pipeline.known_box)
@@ -91,6 +122,8 @@ def edit_part(part: C.Part, frame: Path, topaz_on: str = "pc", enhance_dir: str 
                       "topaz_on": topaz_on})
     job = flow.fill_lengths(flow.edit_job(p, True, 100.0))
     run = JobRun(job, frame=frame, watermark=None)
+    run.cmd += ONE_TO_ONE_ARGS
+    run.extra_env.update(ONE_TO_ONE_ENV)
     p.set_step("edit", P.RUNNING, run_dir=str(run.run_dir), mode=job.mode, speed=job.speed)
     run.start()
     res = run.wait(None)
@@ -126,6 +159,15 @@ def _part_xml(part: C.Part) -> Path:
     return Path(p.step("edit").get("run_dir")) / "1_edit.xml"
 
 
+def joinable(part: C.Part) -> bool:
+    """5 Dec: the part has an edit to put on the timeline (a part still waiting for its movie file has none: its
+    place stays empty, the other parts are joined)."""
+    try:
+        return bool(part.project) and _part_xml(part).is_file()
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _shift(clip: ET.Element, by: int, prefix: str) -> None:
     for tag in ("start", "end"):
         el = clip.find(tag)
@@ -152,13 +194,17 @@ def join(folder: Path, lay: C.Layout, extra_video: list[list[ET.Element]] | None
     vt: dict[int, list[ET.Element]] = {}
     at: dict[int, list[ET.Element]] = {}
     seen_files: set[str] = set()
+    freezes = 0
     for part in lay.parts:
+        if not joinable(part):
+            continue
         xml = _part_xml(part)
         root = ET.parse(xml).getroot()
+        prefix = f"p{part.index}-"
+        freezes += _freeze_stills(folder, root, prefix)
         seq = root.find(".//sequence")
         by = int(round(part.first / lay.fps * SEQ_FPS))
         end = int(round((part.last + 1) / lay.fps * SEQ_FPS))
-        prefix = f"p{part.index}-"
         for kind, store in (("video", vt), ("audio", at)):
             for i, t in enumerate(seq.findall(f"media/{kind}/track")):
                 for c in t.findall("clipitem"):
@@ -213,6 +259,7 @@ def join(folder: Path, lay: C.Layout, extra_video: list[list[ET.Element]] | None
     tmp.write_text('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n' + ET.tostring(xm, encoding="unicode"),
                    encoding="utf-8")
     tmp.replace(out)
+    join.freezes = freezes                           # (finish reports it)
     return out
 
 
@@ -273,6 +320,8 @@ def _project_json(folder: Path, lay: C.Layout) -> None:
 def part_captions(part: C.Part, fps: float) -> list:
     """The part's captions (its edit's 2_captions.srt), moved to the compilation's time."""
     from . import ppro_captions
+    if not joinable(part):
+        return []
     srt = _part_xml(part).parent / "2_captions.srt"
     off = part.first / fps
     out = []
@@ -287,6 +336,13 @@ def finish(folder: Path, zip_it: bool = True, build: bool = True) -> dict:
     folder = Path(folder)
     lay, rest = C.load_state(folder)
     short = Path(rest["short"])
+    try:                     # a Premiere with no project open still holds the last build's pictures (PermissionError)
+        from . import ppro_bridge
+        if ppro_bridge.alive():
+            ppro_build.project_op("close", ppro_build.target_for(folder / "edit"))
+        ppro_build.quit_premiere()
+    except Exception:  # noqa: BLE001
+        pass
     media = folder / "edit" / "extras" / "media" / "text"
     media.mkdir(parents=True, exist_ok=True)
     sy = SEQ_H / lay.height
@@ -340,6 +396,29 @@ def finish(folder: Path, zip_it: bool = True, build: bool = True) -> dict:
             except Exception:  # noqa: BLE001
                 pass
         rep["captions_as_competitor"] = fixed
+        # 4 Dec: the competitor's own captions (its frames, its words) when they can be read; the parts' as fallback
+        try:
+            own = T.competitor_captions(short, lay.fps, band, rows)
+        except Exception:  # noqa: BLE001
+            own = []
+        if own:
+            from . import ppro_captions
+            caps = [ppro_captions.Cap(s0 / lay.fps, (e0 + 1) / lay.fps, t) for s0, e0, t in own]
+            rep["captions_from"] = f"the competitor's own: {len(caps)}"
+            # the look measured again on the competitor's own captions: their exact words on their exact frames
+            # (the first measure used the parts' words, which may be on other frames: Oswald ExtraLight 72 was
+            # taken for Oswald Medium 58)
+            pick = caps[::max(1, len(caps) // 8)][:8]
+            samples = [(T.to_canvas(C.frame_rgb(short, int((c.start + c.end) / 2 * lay.fps), lay.fps)), c.text, band)
+                       for c in pick]
+            try:
+                st2 = T.caption_style(samples)
+                if st2.score >= st.score:
+                    st = st2
+            except ValueError:
+                pass
+            rep["caption_style"] = {"font": Path(st.font).name, "size": st.size, "outline": st.stroke,
+                                    "centre_x": st.cx, "baseline": st.baseline, "match": round(st.score, 3)}
         clips = []
         for k, c in enumerate(caps):
             png = T.caption_png(c.text, st, media / f"caption_{k + 1:03d}.png")
@@ -358,6 +437,8 @@ def finish(folder: Path, zip_it: bool = True, build: bool = True) -> dict:
         (folder / "edit" / "2_captions_parts.srt").write_text("\n".join(lines), encoding="utf-8")
     xml = join(folder, lay, tracks, title=lay.headline or folder.name)
     rep["xml"] = str(xml)
+    rep["freezes"] = getattr(join, "freezes", 0)
+    rep["missing"] = [f"part {p.index} ({p.title})" for p in lay.parts if not joinable(p)]
     C.save_state(folder, lay, rest)
     _project_json(folder, lay)
     if build:
@@ -373,7 +454,9 @@ def finish(folder: Path, zip_it: bool = True, build: bool = True) -> dict:
 # one compilation, start to end (the Compilation page's queue runs this, one after another)
 # ---------------------------------------------------------------------------------------------------------------------
 
-TOPAZ_WAIT_S = 6 * 3600          # the parts' Topaz pieces are made by the app's Topaz worker (PC or laptop)
+TOPAZ_WAIT_S = 6 * 3600          # how long a part's piece may take with Topaz before the compilation goes on without it
+RUN_LOCK = "compilation.lock"    # 5 Dec: one run per compilation, whoever starts it (the page, a script, two computers)
+RUN_LOCK_STALE_S = 10 * 60       #   a lock whose run has not beaten for this long is taken over
 
 
 def new_folder(url: str, root: Path | None = None) -> Path:
@@ -382,15 +465,224 @@ def new_folder(url: str, root: Path | None = None) -> Path:
     vid = re.sub(r"[^A-Za-z0-9_-]", "", url.rstrip("/").split("/")[-1].split("?")[0])[:20] or "short"
     folder = root / f"{time.strftime('%Y-%m-%d')}_Compilation {vid}"
     folder.mkdir(parents=True, exist_ok=True)
+    if url and not (folder / "url.txt").is_file():      # 5 Dec: "Go on" after a restart, before the split
+        (folder / "url.txt").write_text(url, encoding="utf-8")
     return folder
 
 
+def folder_url(folder: Path) -> str:
+    try:
+        return C.load_state(folder)[1].get("url", "") or ""
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        return (Path(folder) / "url.txt").read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def set_status(folder: Path, text: str, state: str | None = None) -> None:
+    """The row's last words in compilation.json ("status"), so the page shows them again after a restart."""
+    try:
+        lay, rest = C.load_state(folder)
+    except Exception:  # noqa: BLE001
+        return
+    rest["status"] = text
+    if state:
+        rest["state"] = state
+    C.save_state(folder, lay, rest)
+
+
+def state_text(res: dict) -> str:
+    st = res.get("state")
+    if st == "done":
+        return f"finished: {res.get('zip') or 'the zip is next to the folder'}"
+    if st == "done_waiting":
+        return (f"finished without {res.get('text')}: the zip is made with that part empty -- add the movie file "
+                f"and it is made again")
+    if st == "need_movie":
+        return f"waiting for a movie file: {res.get('text')}"
+    if st == "stopped":
+        return "stopped"
+    if st == "busy":
+        return res.get("text") or "another run works on this compilation"
+    return "FAILED: " + str(res.get("text", ""))
+
+
+class RunLock:
+    """5 Dec: the compilation's lock (O_EXCL) with a heartbeat thread -- a second run of the same compilation (the
+    page and a script, or the app twice) returns "busy" at once instead of making every Topaz piece twice."""
+
+    def __init__(self, folder: Path):
+        self.path = Path(folder) / RUN_LOCK
+        self.token = f"{os.getpid()}:{time.time_ns()}"
+        self._stop = threading.Event()
+        self._th: threading.Thread | None = None
+
+    def take(self) -> bool:
+        for _ in range(2):
+            try:
+                fd = os.open(str(self.path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except FileExistsError:
+                try:
+                    if time.time() - self.path.stat().st_mtime > RUN_LOCK_STALE_S:
+                        self.path.unlink(missing_ok=True)
+                        continue
+                except OSError:
+                    continue
+                return False
+            except OSError:
+                return False
+            os.write(fd, json.dumps({"token": self.token, "pid": os.getpid(), "host": os.environ.get(
+                "COMPUTERNAME", ""), "started": time.time()}).encode())
+            os.close(fd)
+            self._th = threading.Thread(target=self._beat, daemon=True, name="compilation-lock")
+            self._th.start()
+            return True
+        return False
+
+    def _beat(self) -> None:
+        while not self._stop.wait(30):
+            try:
+                os.utime(self.path, None)
+            except OSError:
+                pass
+
+    def release(self) -> None:
+        self._stop.set()
+        try:
+            if json.loads(self.path.read_text(encoding="utf-8")).get("token") == self.token:
+                self.path.unlink(missing_ok=True)
+        except (OSError, ValueError):
+            pass
+
+
+def send_piece(part: C.Part) -> dict:
+    """The part's ONE Topaz piece (enhance_swap.cover_all: only the played parts, 1 s around them, under the
+    project's send lock; never a second one while the first is alive)."""
+    from . import enhance_swap as ES
+    return ES.cover_all(Path(part.project))
+
+
+def topaz_here(part: C.Part, cancel=None, say=None) -> str:
+    """5 Dec: the part's piece enhanced on THIS computer, now, in this thread (the compilation's own Topaz folder: no
+    worker of the app looks there). Then taken back and swapped in (enhance.watch). Returns the part's state after."""
+    from . import enhance as E
+    from . import projects as P
+    p = P.load(part.project)
+    rec = p.data.get("enhance") if isinstance(p.data.get("enhance"), dict) else {}
+    if rec.get("state") == "sent" and rec.get("folder") and rec.get("name"):
+        nm = E.names(rec["folder"], rec["name"])
+        if nm.piece.is_file() and not nm.enhanced.is_file() and not nm.failed.is_file():
+            tz = E.find_topaz()
+            if not tz.found:
+                E.note_failure(part.project, f"Topaz is not on this computer: {tz.why}")
+                p.update(enhance={"state": "failed", "why": f"Topaz is not on this computer: {tz.why}",
+                                  "no_topaz": True})
+                return part_state(part)
+            token = E.take(nm)
+            if token is not None:
+                job = E.Job(nm.name)
+
+                def tell(j, _say=say):
+                    if _say:
+                        _say(f"part {part.index} ({part.title}): Topaz {100 * j.share:.0f} %")
+                E.enhance_one(nm, token, tz, job, cancel, tell)
+    try:
+        E.watch(Path(part.project))
+    except Exception:  # noqa: BLE001
+        pass
+    return part_state(part)
+
+
+def _freeze_stills(folder: Path, root: ET.Element, prefix: str) -> int:
+    """5 Dec (Batman S19: "RETIME S19: freeze ... redo the freeze by hand"): every V1 clip under a RETIME freeze
+    marker becomes a still of its frame (a PNG of the very frame of the file it plays, at that file's size: its
+    Scale / Position stay right) -- nothing left to do by hand. Returns how many."""
+    from urllib.parse import quote
+    seq = root.find(".//sequence")
+    marks = []
+    for mk in seq.findall("marker") if seq is not None else []:
+        name = mk.findtext("name") or ""
+        if name.startswith("RETIME") and "freeze" in (mk.findtext("comment") or "").lower():
+            try:
+                marks.append((int(mk.findtext("in")), int(mk.findtext("out"))))
+            except (TypeError, ValueError):
+                pass
+    if not marks:
+        return 0
+    from . import share_zip
+    files = {f.get("id"): f for f in root.iter("file") if len(f)}
+    made = 0
+    out_dir = Path(folder) / "edit" / "extras" / "media" / "freeze"
+    tracks = seq.findall("media/video/track")
+    for c in (tracks[0].findall("clipitem") if tracks else []):
+        try:
+            st, en = int(c.findtext("start")), int(c.findtext("end"))
+        except (TypeError, ValueError):
+            continue
+        if not any(a < en and st < b for a, b in marks):
+            continue
+        f = c.find("file")
+        full = files.get(f.get("id")) if f is not None else None
+        src = share_zip._path_of_url(full.findtext("pathurl") or "") if full is not None else None  # noqa: SLF001
+        if src is None or not Path(src).is_file():
+            continue
+        r = c.find("rate")
+        rate = float(r.findtext("timebase") or SEQ_FPS) if r is not None else SEQ_FPS
+        if r is not None and (r.findtext("ntsc") or "").upper() == "TRUE":
+            rate = rate * 1000 / 1001
+        k = int(c.findtext("in") or 0)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        png = out_dir / f"{prefix}{c.get('id') or made}.png"
+        vs, _a = C.stream_starts(Path(src))
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{max(0.0, vs + (k - 0.25) / rate):.6f}", "-i", str(src),
+                        "-frames:v", "1", str(png)], check=True, timeout=300)
+        w, h = C.probe(Path(src))["width"], C.probe(Path(src))["height"]
+        for e in list(c.findall("filter")):           # the retime goes (a still has no speed)
+            if (e.findtext("effect/effectid") or "") == "timeremap":
+                c.remove(e)
+        c.remove(f)
+        nf = ET.Element("file", id=f"file-freeze-{prefix}{c.get('id') or made}")
+        ET.SubElement(nf, "name").text = png.name
+        ET.SubElement(nf, "pathurl").text = "file://localhost/" + quote(str(png).replace("\\", "/"), safe="/")
+        sc = ET.SubElement(ET.SubElement(ET.SubElement(nf, "media"), "video"), "samplecharacteristics")
+        ET.SubElement(sc, "width").text = str(w)
+        ET.SubElement(sc, "height").text = str(h)
+        c.insert(1, nf)
+        c.find("in").text = "0"
+        c.find("out").text = str(en - st)
+        for tag in ("duration",):
+            if c.find(tag) is not None:
+                c.find(tag).text = str(en - st)
+        if c.find("name") is not None:
+            c.find("name").text = png.name
+        for lk in list(c.findall("link")):            # a still has no sound of its own to stay linked with
+            c.remove(lk)
+        made += 1
+    return made
+
+
 def run(folder: Path, url: str = "", say=None, cancel=None) -> dict:
-    """Every step that is not done yet. Returns {"state": done|need_movie|failed|stopped, "text": ...}."""
-    from . import download as D
+    """Every step that is not done yet. Returns {"state": done | done_waiting | need_movie | failed | stopped | busy,
+    "text": ...}. 5 Dec: one run at a time per compilation (RunLock); a part whose movie file is missing waits for it
+    while the others are edited, enhanced and joined (its place stays empty in the timeline, the zip is made, and it
+    is made again when the file is added); every part's Topaz piece is enhanced HERE, on this computer."""
     say = say or (lambda text: None)
     folder = Path(folder)
+    lock = RunLock(folder)
+    if not lock.take():
+        return {"state": "busy", "text": "another run works on this compilation now (its compilation.lock)"}
+    try:
+        return _run(folder, url, say, cancel)
+    finally:
+        lock.release()
+
+
+def _run(folder: Path, url: str, say, cancel) -> dict:
+    from . import download as D
     st = folder / C.STATE
+    url = url or folder_url(folder)
     if not st.is_file():
         say("downloading the Short")
         r = D.download(url, folder, "competitor")
@@ -402,42 +694,58 @@ def run(folder: Path, url: str = "", say=None, cancel=None) -> dict:
     C.identify(lay)
     C.save_state(folder, lay, rest)
     need = C.need_list(lay)
-    if need:
+    if len(need) == len(lay.parts):
         return {"state": "need_movie", "text": "; ".join(need)}
     short = Path(rest["short"])
     frame = frame_png(lay, folder / "edit" / "extras" / "media" / "frame.png")
     say("making the parts")
     make_part_projects(folder, lay, short)
     C.save_state(folder, lay, rest)
-    for part in lay.parts:
+    have = [p for p in lay.parts if p.project]
+    tdir = topaz_dir(folder)
+    for part in have:
         if cancel is not None and cancel.is_set():
             return {"state": "stopped", "text": "stopped"}
-        if part_state(part) in ("waiting", "failed") and part.state != "edited":
+        if part_state(part) in ("waiting", "failed") and part.state not in ("edited",):
             say(f"part {part.index} of {len(lay.parts)} ({part.title}): the edit")
-            edit_part(part, frame)
+            edit_part(part, frame, enhance_dir=str(tdir))
             C.save_state(folder, lay, rest)
-    bad = [p for p in lay.parts if part_state(p) == "failed"]
+    bad = [p for p in have if part_state(p) == "failed"]
     if bad:
         return {"state": "failed", "text": "; ".join(f"part {p.index} ({p.title}): {p.note}" for p in bad)}
     t0 = time.time()
-    from . import enhance as E
-    while time.time() - t0 < TOPAZ_WAIT_S:
-        states = [part_state(p) for p in lay.parts]
-        if all(s in ("enhanced", "no_topaz") for s in states):
-            break
-        say(f"Topaz: {states.count('enhanced')} of {len(states)} parts back")
-        for p in lay.parts:
-            try:
-                E.watch(Path(p.project))
-            except Exception:  # noqa: BLE001
-                pass
-        for _ in range(30):
+    for part in have:                                    # Topaz, one part after another, on this computer
+        while part_state(part) == "waiting" and time.time() - t0 < TOPAZ_WAIT_S:
             if cancel is not None and cancel.is_set():
                 return {"state": "stopped", "text": "stopped while Topaz works"}
-            time.sleep(1)
+            r = send_piece(part)
+            if not r.get("ok"):                          # no piece can be made: the part goes on without Topaz
+                from . import projects as P
+                P.load(part.project).update(enhance={"state": "failed", "no_topaz": True,
+                                                     "why": f"no Topaz piece: {r.get('why')}"})
+                break
+            say(f"part {part.index} ({part.title}): Topaz" + (f" -- {r.get('why')}" if r.get("why") else ""))
+            before = json.dumps((json.loads((Path(part.project) / "project.json").read_text(encoding="utf-8"))
+                                 .get("enhance") or {}).get("name"))
+            stt = topaz_here(part, cancel, say)
+            if stt == "waiting":
+                after = json.dumps((json.loads((Path(part.project) / "project.json").read_text(encoding="utf-8"))
+                                    .get("enhance") or {}).get("name"))
+                if after == before:                      # nothing moved: wait a little (another run's lock ...)
+                    for _ in range(30):
+                        if cancel is not None and cancel.is_set():
+                            return {"state": "stopped", "text": "stopped while Topaz works"}
+                        time.sleep(1)
+        part.state = "enhanced" if part_state(part) == "enhanced" else part.state
+        C.save_state(folder, lay, rest)
     say("joining the parts, the Premiere project, the zip")
     rep = finish(folder)
     ok = (rep.get("premiere") or {}).get("ok") and rep.get("zip")
-    return {"state": "done" if ok else "failed", "text": json.dumps({k: rep.get(k) for k in
-                                                                     ("captions", "caption_style", "zip_mb")})
-            + ("" if ok else " -- " + str((rep.get("premiere") or {}).get("why") or "no zip")), "report": rep}
+    need = C.need_list(C.load_state(folder)[0])
+    text = json.dumps({k: rep.get(k) for k in ("captions", "caption_style", "zip_mb", "freezes")})
+    if not ok:
+        return {"state": "failed", "text": text + " -- " + str((rep.get("premiere") or {}).get("why") or "no zip"),
+                "report": rep}
+    if need:
+        return {"state": "done_waiting", "text": "; ".join(need), "report": rep, "zip": rep.get("zip")}
+    return {"state": "done", "text": text, "report": rep, "zip": rep.get("zip")}

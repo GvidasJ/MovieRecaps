@@ -327,7 +327,15 @@ RANGES_ENV = "MOVIERECAPS_TOPAZ_RANGES"   # "0": the whole piece is enhanced, as
 NOT_LINED_UP = "the enhanced piece does not line up with the edit"     # swap_in's own look at the frames said no
 
 
-def play_ranges(every: list[tuple[int, int]], fps: Fraction, start: int, frames: int) -> list[list[int]]:
+COMP_MARGIN_S = 1.0                    # 5 Dec: a Compilation's part -- its piece is only what it plays, 1 s around
+COMP_MIN_SAVED_S = 2.0                 #   each part (a gap of 2 s nobody plays is left out: the piece stays small)
+SEND_LOCK = "enhance_send.lock"        # 5 Dec: one piece made at a time per project, whoever asks (a script, the app)
+SEND_LOCK_STALE_S = 30 * 60
+
+
+def play_ranges(every: list[tuple[int, int]], fps: Fraction, start: int, frames: int,
+                outer_s: float | None = None, min_saved_s: float | None = None,
+                min_saved: float | None = None) -> list[list[int]]:
     """18 Nov (The Best Business Idea In Key and Peele (2): 57 s of clips spread over 3:04 of the RAW -- Topaz enhanced
     a 3:24 piece, about an hour, of which the edit plays under a third): the parts of the piece the edit plays, as
     [first frame, frame after the last] in the PIECE's own frames -- COVER_MARGIN_S before the first clip and after
@@ -340,7 +348,10 @@ def play_ranges(every: list[tuple[int, int]], fps: Fraction, start: int, frames:
     if os.environ.get(RANGES_ENV, "").strip() == "0" or frames <= 0 or not every:
         return []
     f = float(fps)
-    pad, gap, outer = int(round(INNER_MARGIN_S * f)), int(round(MIN_GAP_S * f)), int(round(COVER_MARGIN_S * f))
+    outer_s = COVER_MARGIN_S if outer_s is None else outer_s
+    min_saved_s = RANGES_MIN_SAVED_S if min_saved_s is None else min_saved_s
+    min_saved = RANGES_MIN_SAVED if min_saved is None else min_saved
+    pad, gap, outer = int(round(INNER_MARGIN_S * f)), int(round(MIN_GAP_S * f)), int(round(outer_s * f))
     spans = sorted((max(0, int(a) - start), min(frames, int(b) - start)) for a, b in every)
     spans = [(a, b) for a, b in spans if b > a]
     if not spans:
@@ -359,7 +370,7 @@ def play_ranges(every: list[tuple[int, int]], fps: Fraction, start: int, frames:
         del out[i + 1]
     out[0][0], out[-1][1] = lo, hi                         # the outer ends: 10 s more each side, as before
     gaps = sum(out[i + 1][0] - out[i][1] for i in range(len(out) - 1))
-    if len(out) > 1 and (gaps < RANGES_MIN_SAVED * frames or gaps < RANGES_MIN_SAVED_S * f):
+    if len(out) > 1 and (gaps < min_saved * frames or gaps < min_saved_s * f):
         out = [[lo, hi]]                                   # the gaps are not worth another start of Topaz
     if out == [[0, frames]]:
         return []
@@ -446,7 +457,57 @@ def cover_all(project, say=None) -> dict:
     picture on every clip. {ok, why, clips} -- never raises."""
     from . import enhance as E
     from . import projects as PJ
+    lock = _send_lock(project)
+    if lock is None:
+        return {"ok": True, "why": "another run is making this video's Topaz piece now", "clips": 0}
     try:
+        return _cover_all(project, say)
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def _send_lock(project) -> Path | None:
+    """5 Dec: the project's send lock (O_EXCL; one older than SEND_LOCK_STALE_S is taken over), None when another
+    run holds it."""
+    f = Path(project) / SEND_LOCK
+    for _ in range(2):
+        try:
+            fd = os.open(str(f), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, f"{os.getpid()} {time.time():.0f}".encode())
+            os.close(fd)
+            return f
+        except FileExistsError:
+            try:
+                if time.time() - f.stat().st_mtime > SEND_LOCK_STALE_S:
+                    f.unlink(missing_ok=True)
+                    continue
+            except OSError:
+                continue
+            return None
+        except OSError:
+            return None
+    return None
+
+
+def _piece_alive(rec: dict) -> bool:
+    """The project's piece is in its Enhance folder, waiting / being enhanced / enhanced (not failed, not gone)."""
+    from . import enhance as E
+    try:
+        if rec.get("state") != "sent" or not rec.get("folder") or not rec.get("name"):
+            return False
+        nm = E.names(rec["folder"], rec["name"])
+        return not nm.failed.exists() and (nm.enhanced.exists() or nm.piece.exists())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _cover_all(project, say=None) -> dict:
+    from . import enhance as E
+    from . import projects as PJ
+    try:
+        comp = bool(PJ.load(project).data.get("compilation_part"))
+        if comp and _piece_alive(PJ.load(project).data.get("enhance") or {}):
+            return {"ok": True, "why": "its one piece is with Topaz", "clips": 0}
         o = outside(project)
         if not o or not o["need"]:
             return {"ok": True, "why": "every clip is in the enhanced piece" if o else "nothing to look at", "clips": 0}
@@ -475,8 +536,9 @@ def cover_all(project, say=None) -> dict:
                 g = groups[0]
             off = int(g["k0"]) - int(g["offset"])
             lo, hi = max(lo, int(g["k0"])), min(hi, int(g["k1"]))
-        a_s = max(0.0, float(Fraction(lo - off) / fps) - COVER_MARGIN_S)   # 17 Nov (your call): 10 s before the
-        b_s = float(Fraction(hi - off) / fps) + COVER_MARGIN_S             #   first clip and after the last (was 1 s)
+        margin = COMP_MARGIN_S if comp else COVER_MARGIN_S                  # (5 Dec: a compilation part: 1 s)
+        a_s = max(0.0, float(Fraction(lo - off) / fps) - margin)           # 17 Nov (your call): 10 s before the
+        b_s = float(Fraction(hi - off) / fps) + margin                     #   first clip and after the last (was 1 s)
         p = PJ.load(project)
         old = str(rec.get("name") or E.safe_name(Path(p.folder).name))
         name = E.safe_name(Path(p.folder).name) + "_all"
@@ -494,6 +556,8 @@ def cover_all(project, say=None) -> dict:
             tries[-1]["why"] = str(rec.get("why") or "it failed")       # (a failure nobody wrote down: it counts)
         first = rec.get("state") == "skipped" and not tries
         kind, want_parts = E.next_way(tries) if rec.get("state") in ("skipped", "failed") else (E.COPY, False)
+        if comp:
+            want_parts = True                            # 5 Dec: a compilation's piece: only the played parts
         info = E.make_piece(media, name, folder, (a_s, b_s), project=p.folder,
                             topaz_on=str((rec.get("piece") or {}).get("topaz_on") or rec.get("topaz_on") or ""),
                             progress=(lambda s, t: say(s, t)) if say else None, way=kind)
@@ -509,7 +573,9 @@ def cover_all(project, say=None) -> dict:
         ranges = []
         if (o.get("rates") == {Fraction(E.OUT_FPS)} and Fraction(str(info.get("fps") or 0)) == fps
                 and want_parts):
-            ranges = play_ranges(o["every"], fps, int(info["start_frame"]), int(info.get("frames") or 0))
+            ranges = play_ranges(o["every"], fps, int(info["start_frame"]), int(info.get("frames") or 0),
+                                 **({"outer_s": COMP_MARGIN_S, "min_saved_s": COMP_MIN_SAVED_S, "min_saved": 0.0}
+                                    if comp else {}))
         if ranges:
             info["ranges"] = ranges
             kept = sum(b - a for a, b in ranges)

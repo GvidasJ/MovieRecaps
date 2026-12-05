@@ -403,6 +403,11 @@ def record_edit(p: P.Project, res: dict) -> None:
                # day 13: a stop's error is why in plain words and what to do (results.read_result's reason_line)
                **({"error": res.get("reason_line") or (res.get("failures") or [label])[0]}
                   if state == P.FAILED else {}))
+    if p.data.get("compilation_part"):
+        # 5 Dec: a Compilation's part is 1:1 -- every cut on its frame (no pieces joined), and its ONE Topaz piece is
+        # sent by the compilation's own run (compilation_parts.send_piece, under its lock): sent from here too, the
+        # laptop's script and the app each sent one, and the second threw the first away at 45 %
+        return
     if state == P.DONE and res.get("run_dir"):
         title_copy(p, Path(res["run_dir"]))
         try:                                     # day 16: the edit plays only the movie's piece -- the whole movie

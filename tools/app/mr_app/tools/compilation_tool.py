@@ -27,52 +27,79 @@ class _Relay(QObject):
 
 
 class Row(W.Card):
+    """One compilation: its title, its state, its parts (each with its movie file, or a red "need the movie file"
+    and an "Add the movie file..." button), "Go on" and "Open folder".
+
+    5 Dec (the laptop: an EMPTY row -- no parts, no button, also after a restart): ``W.Card`` already puts its own
+    layout (``self.lay``) on the card; this row put a second one on it, which Qt refuses -- everything added to it
+    was never shown. Everything now goes into the card's own layout, and the parts are one widget built new each
+    time (no half-deleted layouts left behind)."""
+
     def __init__(self, folder: Path, page: "CompilationPage"):
-        super().__init__()
+        super().__init__(margins=(14, 10, 14, 10), spacing=6)
         self.folder, self.page = folder, page
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(14, 10, 14, 10)
         top = QHBoxLayout()
-        self.title = W.label(folder.name, "Body")
-        self.state = W.label("waiting", "Small")
+        self.title = W.label(folder.name, "Body", wrap=True)
+        self.state = W.label("waiting", "Small", wrap=True)
         top.addWidget(self.title, 1)
-        top.addWidget(self.state)
+        self.b_go = W.Button("Go on", "Ghost")
+        self.b_go.clicked.connect(lambda: self.page.go_on(self.folder))
+        top.addWidget(self.b_go)
         b = W.Button("Open folder", "Ghost")
         b.clicked.connect(lambda: __import__("os").startfile(str(self.folder)))
         top.addWidget(b)
-        lay.addLayout(top)
-        self.parts = QVBoxLayout()
-        lay.addLayout(self.parts)
+        self.lay.addLayout(top)
+        self.lay.addWidget(self.state)
+        self.parts_box: QWidget | None = None
+        self.part_rows: list[tuple[int, QWidget]] = []      # (part index, its row) -- the tests read them
 
     def refresh(self, text: str = "") -> None:
-        if text:
-            self.state.setText(text[:160])
-        while self.parts.count():
-            it = self.parts.takeAt(0)
-            if it.layout():
-                while it.layout().count():
-                    w = it.layout().takeAt(0).widget()
-                    if w:
-                        w.deleteLater()
-            elif it.widget():
-                it.widget().deleteLater()
+        if self.parts_box is not None:
+            self.lay.removeWidget(self.parts_box)
+            self.parts_box.hide()
+            self.parts_box.setParent(None)
+            self.parts_box.deleteLater()
+            self.parts_box = None
+        self.part_rows = []
         try:
             lay, rest = C.load_state(self.folder)
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001 - not split yet (or the file is being written)
+            if text:
+                self.state.setText(text[:200])
+            elif not (self.folder / C.STATE).is_file():
+                self.state.setText("in line: not downloaded / split yet")
+            else:
+                self.state.setText(f"its compilation.json cannot be read: {type(e).__name__}: {e}"[:200])
             return
+        self.state.setText((text or rest.get("status") or "waiting")[:200])
         self.title.setText(rest.get("title") or lay.headline or self.folder.name)
+        self.b_go.setVisible(not self.page.running(self.folder) and rest.get("state") != "done")
+        box = QWidget()
+        v = QVBoxLayout(box)
+        v.setContentsMargins(0, 4, 0, 0)
+        v.setSpacing(4)
         for p in lay.parts:
-            h = QHBoxLayout()
+            line = QWidget()
+            h = QHBoxLayout(line)
+            h.setContentsMargins(0, 0, 0, 0)
             col = theme.RED if p.state == "need_movie" else theme.DIM
             h.addWidget(W.mono_label(f"{p.index:>2}", col, 9.5))
-            h.addWidget(W.label(f"{p.title or '(no title)'}  ·  {p.first / lay.fps:.1f}-{(p.last + 1) / lay.fps:.1f} s"
-                                f"  ·  {p.note or p.state}" + (f"  ·  {Path(p.movie).name}" if p.movie else ""),
-                                "Small", wrap=True), 1)
+            txt = W.label(f"{p.title or '(no title)'}  ·  {p.first / lay.fps:.1f}-{(p.last + 1) / lay.fps:.1f} s"
+                          f"  ·  {p.note or p.state}" + (f"  ·  {Path(p.movie).name}" if p.movie else ""),
+                          "Small", wrap=True)
+            if p.state == "need_movie":
+                txt.setStyleSheet(f"color: {theme.RED};")
+            h.addWidget(txt, 1)
             if p.state == "need_movie":
                 b = W.Button("Add the movie file...", "Primary")
                 b.clicked.connect(lambda _=False, k=p.index: self.page.add_movie(self.folder, k))
                 h.addWidget(b)
-            self.parts.addLayout(h)
+            v.addWidget(line)
+            self.part_rows.append((p.index, line))
+        if not lay.parts:
+            v.addWidget(W.label("no parts found in this Short", "Small"))
+        self.parts_box = box
+        self.lay.addWidget(box)
 
 
 class CompilationPage(QWidget):
@@ -85,6 +112,7 @@ class CompilationPage(QWidget):
         self.lock = threading.Lock()
         self.cancel = threading.Event()
         self.thread: threading.Thread | None = None
+        self.current = ""                    # the compilation the queue works on now
         self.relay = _Relay(self)
         self.relay.changed.connect(self._changed)
         lay = QVBoxLayout(self)
@@ -126,12 +154,27 @@ class CompilationPage(QWidget):
         return self.rows[k]
 
     def _restore(self) -> None:
+        """Every compilation folder comes back after a restart, with its parts and buttons (a folder still in line
+        -- no compilation.json yet -- too)."""
         try:
             root = paths.projects_root()
-            for f in sorted(root.glob("*_Compilation */" + C.STATE)):
-                self._row(f.parent).refresh()
+            for f in sorted(p for p in root.glob("*_Compilation *") if p.is_dir()):
+                self._row(f).refresh()
         except Exception:  # noqa: BLE001
             pass
+
+    def running(self, folder: Path) -> bool:
+        return self.current == str(folder)
+
+    def go_on(self, folder: Path) -> None:
+        """"Go on": the compilation's steps that are not done yet (after a restart, a stop, a failure)."""
+        with self.lock:
+            if any(str(f) == str(folder) for f, _u in self.todo):
+                return
+            url = CP.folder_url(folder)
+            self.todo.append((folder, url))
+        self._row(folder).refresh("in line")
+        self._start()
 
     def add_links(self) -> None:
         links = [ln.strip() for ln in self.box.toPlainText().splitlines() if ln.strip()]
@@ -149,9 +192,7 @@ class CompilationPage(QWidget):
             return
         C.add_movie(folder, index, Path(f))
         self._row(folder).refresh("movie added: goes on")
-        with self.lock:
-            self.todo.append((folder, ""))
-        self._start()
+        self.go_on(folder)
 
     # -- the queue: one compilation after another ----------------------------------------------------------------
     def _start(self) -> None:
@@ -168,12 +209,14 @@ class CompilationPage(QWidget):
                     return
                 folder, url = self.todo.pop(0)
             key = str(folder)
+            self.current = key
             try:
                 res = CP.run(folder, url, say=lambda t, k=key: self.relay.changed.emit(f"{k}\t{t}"), cancel=self.cancel)
-                text = {"done": "finished: the zip is next to the folder", "need_movie": "waiting for a movie file",
-                        "stopped": "stopped"}.get(res["state"], "FAILED: " + res.get("text", ""))
+                text = CP.state_text(res)
             except Exception as e:  # noqa: BLE001 - the next one goes on
                 text = f"FAILED: {type(e).__name__}: {e}"
+            self.current = ""
+            CP.set_status(folder, text)
             self.relay.changed.emit(f"{key}\t{text}")
 
     def _changed(self, msg: str) -> None:

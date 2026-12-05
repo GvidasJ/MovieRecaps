@@ -838,6 +838,8 @@ def _resend_wanted(p, rec: dict) -> bool:
     from .enhance_swap import MAX_REDOS, edit_made
     if rec.get("state") not in ("skipped", "failed"):
         return False
+    if p.data.get("compilation_part"):                   # 5 Dec: a Compilation's part -- only its compilation's run
+        return False                                     #   sends its one piece (compilation_parts.send_piece)
     why = str(rec.get("why") or "").lower()
     if not why or any(w in why for w in _ON_PURPOSE):
         return False
@@ -891,6 +893,8 @@ def sweep(roots, timeout_s: float = TIMEOUT_S, busy=None) -> list[str]:
                 if key in seen:
                     continue
                 seen.add(key)
+                if p.data.get("compilation_part"):       # 5 Dec: its compilation's run takes it back
+                    continue
                 rec = p.data.get("enhance") if isinstance(p.data.get("enhance"), dict) else {}
                 if _resend_wanted(p, rec):
                     with work():
