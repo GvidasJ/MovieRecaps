@@ -362,6 +362,12 @@ def ensure_project(project: Path, run_dir: Path | None = None, force: bool = Fal
                    built=time.strftime("%Y-%m-%dT%H:%M:%S"))
         if rec.get("ok"):
             rec["sha"] = _sha(target)
+        else:
+            try:                           # 5 Dec: a build that failed half way left ITS file: still the app's own
+                if target.exists() and target.stat().st_mtime >= t0 - 1:      # (else every next build refused it:
+                    rec["sha"], rec["file"] = _sha(target), target.name       #  "was not built by the app")
+            except OSError:
+                pass
         _save_record(project, rec)
         return rec
     except Exception as e:  # noqa: BLE001 - the zip and the queue go on without it

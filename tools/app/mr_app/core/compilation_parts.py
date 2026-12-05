@@ -448,7 +448,87 @@ def raw_rates(lay: C.Layout) -> dict[str, float]:
     return out
 
 
-def bake_retimed(folder: Path, xml: Path, holds: dict[str, float] | None = None) -> int:
+GRADE_POINTS = (1, 5, 15, 30, 50, 70, 85, 95, 99)     # (ffmpeg's curves refused 17 points close together)     # percentiles of each colour channel
+
+
+def measure_grade(xml: Path, short: Path, lay: C.Layout) -> dict[str, list]:
+    """5 Dec (the copy was 2.5x darker than the Short in The Fast and the Furious: the competitor brightened its
+    picture): every part's colour grade, measured on the Short -- each V1 clip's middle frame placed as the timeline
+    places it, against the Short's frame there (the band's upper part, where both show picture); per colour channel
+    the copy's levels mapped onto the Short's (the same percentiles). {"p1-": [[(x, y) ...] for r, g, b], ...} in 0..1."""
+    import cv2
+    from . import compilation_text as T
+    root = ET.parse(xml).getroot()
+    tracks = root.find(".//sequence").findall("media/video/track")
+    files = {f.get("id"): f for f in root.iter("file") if len(f)}
+    sy = SEQ_H / lay.height
+    top, bottom = int(round(lay.box[1] * sy)), int(round(lay.box[3] * sy))
+    r0, r1 = top + 8, top + int((bottom - top) * 0.55)
+    got: dict[str, list] = {}
+    for c in (tracks[0].findall("clipitem") if tracks else []):
+        fc = _clip_facts(c, files)
+        if fc is None:
+            continue
+        key = (c.get("id") or "").split("-")[0] + "-"
+        mid = (fc["start"] + fc["end"]) // 2
+        try:
+            t = (fc["in"] + (mid - fc["start"])) * fc["speed"] / fc["rate"]
+            pr = C.probe(fc["src"])
+            vs, _a = C.stream_starts(fc["src"])
+            raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{max(0.0, vs + t):.6f}", "-i", str(fc["src"]),
+                                  "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                                 capture_output=True, timeout=300).stdout
+            w, h = pr["width"], pr["height"]
+            fr = np.frombuffer(raw, np.uint8)[:w * h * 3].reshape(h, w, 3)
+            comp = T.to_canvas(C.frame_rgb(short, int(mid / SEQ_FPS * lay.fps), lay.fps))
+        except Exception:  # noqa: BLE001
+            continue
+        g = fc["scale"] / 100.0
+        pos = (SEQ_W / 2 + fc["hz"] * w, SEQ_H / 2 + fc["vt"] * h)
+        M = np.float32([[g, 0, pos[0] - g * w / 2], [0, g, pos[1] - g * h / 2]])
+        placed = cv2.warpAffine(fr, M, (SEQ_W, SEQ_H))
+        mask = cv2.warpAffine(np.full((h, w), 255, np.uint8), M, (SEQ_W, SEQ_H))[r0:r1] > 200
+        if mask.sum() < 1000:
+            continue
+        got.setdefault(key, []).append((placed[r0:r1][mask], comp[r0:r1][mask]))
+    out = {}
+    for key, pairs in got.items():
+        a = np.concatenate([x for x, _y in pairs]).astype(np.float32)
+        b = np.concatenate([y for _x, y in pairs]).astype(np.float32)
+        chans = []
+        for ch in range(3):
+            xs, ys = np.percentile(a[:, ch], GRADE_POINTS), np.percentile(b[:, ch], GRADE_POINTS)
+            pts, last = [], -1.0
+            for x, y in zip(xs / 255.0, ys / 255.0):
+                if x > last + 0.03:                          # (curves wants x rising, not too close)
+                    pts.append((round(float(x), 4), round(float(min(1.0, max(0.0, y))), 4)))
+                    last = x
+            if pts[0][0] > 0:
+                pts.insert(0, (0.0, 0.0))
+            if pts[-1][0] < 1:
+                pts.append((1.0, max(pts[-1][1], 1.0 if pts[-1][1] > 0.9 else pts[-1][1])))
+            chans.append(pts)
+        out[key] = chans
+    return out
+
+
+def _curves_filter(grade: list) -> str:
+    return "curves=" + ":".join(f"{n}='{' '.join(f'{x:g}/{y:g}' for x, y in pts)}'" for n, pts in zip("rgb", grade))
+
+
+def grade_png(png: Path, grade: list) -> None:
+    """The part's grade put on a still (a freeze) in place."""
+    from PIL import Image
+    im = Image.open(png)
+    a = np.asarray(im.convert("RGBA")).astype(np.float32)
+    for ch, pts in enumerate(grade):
+        xs, ys = zip(*pts)
+        a[..., ch] = np.interp(a[..., ch] / 255.0, xs, ys) * 255.0
+    Image.fromarray(np.clip(a, 0, 255).astype(np.uint8), "RGBA").save(png)
+
+
+def bake_retimed(folder: Path, xml: Path, holds: dict[str, float] | None = None,
+                 grades: dict[str, list] | None = None) -> int:
     """5 Dec: Premiere's build places every clip at 100 % (its scripting has no speed): a clip the competitor slowed
     down or sped up (Batman: one at 50 %, one at 98.7 %) showed the wrong frames -- past the piece's end: black. For a
     compilation every such clip's frames are written into a clip of their own (60 fps, the very source frame each
@@ -470,7 +550,8 @@ def bake_retimed(folder: Path, xml: Path, holds: dict[str, float] | None = None)
         if fc is None or fc["speed"] <= 0:
             continue
         rf = holds.get(os.path.normcase(str(Path(fc["src"]).resolve())))
-        if abs(fc["speed"] - 1.0) < 1e-6 and not rf:
+        grade = (grades or {}).get((c.get("id") or "").split("-")[0] + "-")
+        if abs(fc["speed"] - 1.0) < 1e-6 and not rf and not grade:
             continue
         pr = C.probe(fc["src"])
         sf, w, h = pr["fps"], pr["width"], pr["height"]
@@ -488,25 +569,40 @@ def bake_retimed(folder: Path, xml: Path, holds: dict[str, float] | None = None)
         # clip of each made Premiere's build pass its 10 minutes; Scale becomes ~100 %, the place stays
         k = min(1.0, fc["scale"] / 100.0 * 1.02)
         bw, bh = max(2, int(np.ceil(w * k / 2)) * 2), max(2, int(np.ceil(h * k / 2)) * 2)
-        enc = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{w}x{h}",
-                                "-r", str(SEQ_FPS), "-i", "-", "-vf", f"scale={bw}:{bh}:flags=lanczos",
-                                "-c:v", "libx264", "-crf", "14", "-preset", "fast",
-                                "-pix_fmt", "yuv420p", "-video_track_timescale", "60000", str(dst)],
-                               stdin=subprocess.PIPE)
-        cur, buf = want[0] - 1, None
-        it = _frames_from(fc["src"], want[0], sf)
+        def _write(vf: str) -> bool:
+            enc = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s",
+                                    f"{w}x{h}", "-r", str(SEQ_FPS), "-i", "-", "-vf", vf, "-c:v", "libx264", "-crf", "14",
+                                    "-preset", "fast", "-pix_fmt", "yuv420p", "-video_track_timescale", "60000", str(dst)],
+                                   stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            cur, buf = want[0] - 1, None
+            it = _frames_from(fc["src"], want[0], sf)
+            try:
+                for k in want:
+                    while cur < k:
+                        buf = next(it)
+                        cur += 1
+                    enc.stdin.write(buf)
+            except (StopIteration, OSError):
+                pass
+            finally:
+                it.close()
+                try:
+                    enc.stdin.close()
+                except OSError:
+                    pass
+                enc.wait()
+            return enc.returncode == 0 and dst.is_file() and dst.stat().st_size > 0
+
+        base = f"scale={bw}:{bh}:flags=lanczos"
         try:
-            for k in want:
-                while cur < k:
-                    buf = next(it)
-                    cur += 1
-                enc.stdin.write(buf)
-        except StopIteration:
-            pass
-        finally:
-            it.close()
-            enc.stdin.close()
-            enc.wait()
+            ok = _write(base + (f",{_curves_filter(grade)}" if grade else ""))
+            if not ok and grade:                         # (the grade refused: the clip without it)
+                ok = _write(base)
+        except Exception:  # noqa: BLE001 - this clip stays as it was; the others go on
+            ok = False
+        if not ok:
+            dst.unlink(missing_ok=True)
+            continue
         if not dst.is_file():
             continue
         from urllib.parse import quote
@@ -861,7 +957,17 @@ def finish(folder: Path, zip_it: bool = True, build: bool = True) -> dict:
     except Exception as e:  # noqa: BLE001
         rep["timing"] = {"error": f"{type(e).__name__}: {e}"}
     try:
-        rep["speed_baked"] = bake_retimed(folder, xml, raw_rates(lay))
+        try:
+            grades = measure_grade(xml, short, lay)
+        except Exception as e:  # noqa: BLE001
+            grades, rep["grade_error"] = {}, f"{type(e).__name__}: {e}"
+        rep["grades"] = {k: [len(v) for v in g] for k, g in grades.items()}
+        (folder / "edit" / "extras" / "grades.json").write_text(json.dumps(grades), encoding="utf-8")
+        for png in (folder / "edit" / "extras" / "media" / "freeze").glob("*.png"):
+            g = grades.get(png.stem.split("-")[0] + "-")
+            if g:
+                grade_png(png, g)
+        rep["speed_baked"] = bake_retimed(folder, xml, raw_rates(lay), grades)
     except Exception as e:  # noqa: BLE001
         rep["speed_baked"] = f"{type(e).__name__}: {e}"
     rep["freezes"] = getattr(join, "freezes", 0)
