@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -264,7 +265,7 @@ def competitor_captions(short: Path, fps: float, band: tuple[int, int, int, int]
     return out
 
 
-def outlined(mask: np.ndarray, rgb: np.ndarray, ring: int = 3, dark: float = 90.0) -> np.ndarray:
+def outlined(mask: np.ndarray, rgb: np.ndarray, ring: int = 3, dark: float = 90.0, strict: bool = False) -> np.ndarray:
     """Only the white shapes ringed by dark pixels (a caption's letters have their outline / shadow; a bright spot
     of the picture has not: "4 fęel after surgery" was read with one). Without a dark ring around any shape (a
     caption style with no outline) the mask stays as it is."""
@@ -284,5 +285,193 @@ def outlined(mask: np.ndarray, rgb: np.ndarray, ring: int = 3, dark: float = 90.
         if rim.any() and float(lum[y0:y1, x0:x1][rim].mean()) < dark:
             keep[i] = True
     if not keep.any():
-        return mask
+        return np.zeros_like(mask) if strict else mask      # (5 Dec: strict -- no outline anywhere: no letters)
     return keep[lab]
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# 5 Dec: every text on the picture cut out of the Short itself (captions AND name cards)
+# ---------------------------------------------------------------------------------------------------------------------
+
+TEXT_WHITE = 200          # a letter's pixel: brighter than this in every channel
+TEXT_DARK = 90            # its outline: darker than this
+TEXT_RING = 4             # how far around the letters their outline is looked for (px at 1080x1920)
+
+
+def _blobs(m: np.ndarray, min_px: int = 60) -> list[tuple[int, int, int, int]]:
+    """The text lines of a letters mask: letters closer than a few px joined; (y0, y1, x0, x1) of each."""
+    from scipy import ndimage
+    if not m.any():
+        return []
+    d = ndimage.binary_dilation(m, structure=np.ones((9, 25), bool))
+    lab, n = ndimage.label(d)
+    out = []
+    for i, sl in enumerate(ndimage.find_objects(lab), start=1):
+        if sl is None:
+            continue
+        y0, y1, x0, x1 = sl[0].start, sl[0].stop, sl[1].start, sl[1].stop
+        if int(m[y0:y1, x0:x1].sum()) >= min_px and y1 - y0 >= 12:
+            out.append((y0, y1, x0, x1))
+    return out
+
+
+def outlined_fast(mask: np.ndarray, lum: np.ndarray, ring: int = 3, dark: float = TEXT_DARK,
+                  min_px: int = 3) -> np.ndarray:
+    """``outlined(strict=True)`` in one pass (5 Dec: the old film texture of h4n_-7_7Pqs has thousands of specks a
+    frame -- a loop over them took minutes a frame): every white shape whose ring (``ring`` px around it, not white)
+    is dark on average."""
+    from scipy import ndimage
+    lab, n = ndimage.label(mask)
+    if n == 0:
+        return np.zeros_like(mask)
+    big = ndimage.grey_dilation(lab, size=(2 * ring + 1, 2 * ring + 1))
+    rim = (big > 0) & ~mask
+    idx = np.arange(1, n + 1)
+    means = np.asarray(ndimage.mean(lum, labels=np.where(rim, big, 0), index=idx))
+    sizes = np.asarray(ndimage.sum(mask, labels=lab, index=idx))
+    keep = np.zeros(n + 1, bool)
+    keep[1:] = (np.nan_to_num(means, nan=255.0) < dark) & (sizes >= min_px)
+    return keep[lab]
+
+
+def _box_iou(a, b) -> float:
+    y0, y1 = max(a[0], b[0]), min(a[1], b[1])
+    x0, x1 = max(a[2], b[2]), min(a[3], b[3])
+    if y1 <= y0 or x1 <= x0:
+        return 0.0
+    inter = (y1 - y0) * (x1 - x0)
+    return inter / float((a[1] - a[0]) * (a[3] - a[2]) + (b[1] - b[0]) * (b[3] - b[2]) - inter)
+
+
+def band_texts(short: Path, fps: float, band: tuple[int, int, int, int], out_dir: Path,
+               min_frames: int = 3) -> list[tuple[int, int, Path]]:
+    """5 Dec ("Actors who refused to come back for the sequel": each part ends with a name card -- "Keaton (hated
+    the new Batman style)" -- the copy did not have): every white text with a dark outline on the Short's picture
+    band, as (first frame, last frame, a transparent 1080x1920 PNG of its letters and outline cut out of the Short).
+    One text = one line whose letters stay the same over a run of frames (a caption that changes its words is the
+    next text). Bright spots of the picture are left out: a letter has its dark outline all round."""
+    import subprocess
+    from scipy import ndimage
+    from . import compilation as C
+    x0, y0, x1, y1 = band
+    sc = 2                                           # looked for at half size (540x960), cut out at full size
+    w, h = (x1 - x0) // sc, (y1 - y0) // sc
+    proc = subprocess.Popen(["ffmpeg", "-v", "error", "-i", str(short), "-vf",
+                             f"scale={W // sc}:{H // sc}:flags=area,crop={w}:{h}:{x0 // sc}:{y0 // sc}",
+                             "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                            stdout=subprocess.PIPE)
+    active: list[dict] = []
+    runs: list[dict] = []
+    i = 0
+    try:
+        while True:
+            buf = proc.stdout.read(w * h * 3)
+            if len(buf) < w * h * 3:
+                break
+            a = np.frombuffer(buf, np.uint8).reshape(h, w, 3)
+            m = outlined_fast(a.min(axis=2) > TEXT_WHITE, a.mean(axis=2), ring=2)
+            seen = []
+            for bb in _blobs(m, min_px=15):
+                sub = m[bb[0]:bb[1], bb[2]:bb[3]]
+                hit = None
+                for r in active:
+                    if _box_iou(r["box"], bb) >= 0.7:
+                        rb = r["box"]
+                        uy0, uy1, ux0, ux1 = min(rb[0], bb[0]), max(rb[1], bb[1]), min(rb[2], bb[2]), max(rb[3], bb[3])
+                        p = np.zeros((uy1 - uy0, ux1 - ux0), bool)
+                        q = p.copy()
+                        p[rb[0] - uy0:rb[1] - uy0, rb[2] - ux0:rb[3] - ux0] = r["mask"]
+                        q[bb[0] - uy0:bb[1] - uy0, bb[2] - ux0:bb[3] - ux0] = sub
+                        if (p & q).sum() / max(1, (p | q).sum()) >= 0.6:
+                            hit = r
+                            break
+                if hit is not None:
+                    hit["e"] = i
+                    seen.append(id(hit))
+                else:
+                    r = {"s": i, "e": i, "box": bb, "mask": sub.copy()}
+                    active.append(r)
+                    seen.append(id(r))
+            for r in [r for r in active if id(r) not in seen]:
+                active.remove(r)
+                runs.append(r)
+            i += 1
+    finally:
+        proc.stdout.close()
+        proc.wait()
+    runs += active
+    # a text is on screen for 0.1 s at least (shorter runs: specks of an old-film texture, a flash)
+    runs = [r for r in runs if r["e"] - r["s"] + 1 >= max(min_frames, int(round(fps * 0.1)))]
+    runs.sort(key=lambda r: (r["s"], r["box"][0]))
+    pad = TEXT_RING + 6
+    want: dict[int, list[int]] = {}
+    for k, r in enumerate(runs):
+        by0, by1, bx0, bx1 = [v * sc for v in r["box"]]
+        r["crop"] = (max(0, y0 + by0 - pad), min(H, y0 + by1 + pad), max(0, x0 + bx0 - pad), min(W, x0 + bx1 + pad))
+        r["crops"] = []
+        for f in sorted({r["s"] + (r["e"] - r["s"]) * q // 4 for q in range(5)}):
+            want.setdefault(f, []).append(k)
+    if want:                                         # the frames needed, in ONE pass (not a seek per frame)
+        proc = subprocess.Popen(["ffmpeg", "-v", "error", "-i", str(short), "-vf", f"scale={W}:{H}:flags=lanczos",
+                                 "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                                stdout=subprocess.PIPE)
+        try:
+            last, i = max(want), 0
+            while i <= last:
+                buf = proc.stdout.read(W * H * 3)
+                if len(buf) < W * H * 3:
+                    break
+                if i in want:
+                    a = np.frombuffer(buf, np.uint8).reshape(H, W, 3)
+                    for k in want[i]:
+                        cy0, cy1, cx0, cx1 = runs[k]["crop"]
+                        runs[k]["crops"].append(a[cy0:cy1, cx0:cx1].copy())
+                i += 1
+        finally:
+            proc.kill()
+            proc.wait()
+    out: list[tuple[int, int, Path]] = []
+    texts_read: list[tuple[int, int, str]] = []
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for k, r in enumerate(runs):
+        if not r["crops"]:
+            continue
+        cy0, cy1, cx0, cx1 = r["crop"]
+        stack = np.stack(r["crops"]).astype(np.int16)
+        most = (len(stack) + 1) // 2                 # white / dark in MOST of the frames (an old-film texture's
+        letters = (stack.min(axis=3) > TEXT_WHITE).sum(axis=0) >= most        # specks cross the letters too)
+        letters = outlined_fast(letters, np.median(stack, axis=0).mean(axis=2), ring=3)
+        if not letters.any():
+            continue
+        clean = np.pad(np.where(letters, 0, 255).astype(np.uint8), 16, constant_values=255)
+        clean = np.repeat(clean.repeat(2, axis=0).repeat(2, axis=1)[..., None], 3, axis=2)
+        read, _items = C.ocr_text(np.ascontiguousarray(clean))
+        if len(re.findall(r"[A-Za-z0-9]", read)) < 2:
+            continue                                 # a bright edge of the picture, not letters
+        r["text"] = read
+        dark = (stack.mean(axis=3) < TEXT_DARK).sum(axis=0) >= most
+        ring = ndimage.binary_dilation(letters, iterations=TEXT_RING) & ~letters & dark
+        alpha = (letters | ring).astype(np.float32)
+        alpha = np.maximum(alpha, ndimage.uniform_filter(alpha, 3) * 0.6)        # a soft 1 px edge
+        rgba = np.zeros((H, W, 4), np.uint8)
+        rgba[cy0:cy1, cx0:cx1, :3] = np.median(stack, axis=0).astype(np.uint8)
+        rgba[cy0:cy1, cx0:cx1, 3] = np.clip(alpha * 255, 0, 255).astype(np.uint8)
+        png = out_dir / f"text_{len(out) + 1:03d}.png"
+        Image.fromarray(rgba, "RGBA").save(png)
+        out.append((r["s"], r["e"], png))
+        texts_read.append((r["s"], r["e"], read))
+    band_texts.read = texts_read                     # (what each one says: the report)
+    return out
+
+
+def tracks_for(items: list[tuple[int, int, Path]]) -> list[list[tuple[int, int, Path]]]:
+    """Texts shown at the same time go on different tracks (a caption under a name card)."""
+    tracks: list[list[tuple[int, int, Path]]] = []
+    for it in sorted(items, key=lambda t: t[0]):
+        for tr in tracks:
+            if tr[-1][1] < it[0]:
+                tr.append(it)
+                break
+        else:
+            tracks.append([it])
+    return tracks

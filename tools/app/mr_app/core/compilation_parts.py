@@ -435,6 +435,23 @@ def finish(folder: Path, zip_it: bool = True, build: bool = True) -> dict:
                 return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
             lines += [str(k + 1), f"{tc(c.start)} --> {tc(c.end)}", c.text, ""]
         (folder / "edit" / "2_captions_parts.srt").write_text("\n".join(lines), encoding="utf-8")
+    # 5 Dec: every text ON the picture (the captions AND the name cards at each part's end: "Keaton (hated the new
+    # Batman style)") cut out of the Short itself, on its exact frames -- the same letters to the pixel; the drawn
+    # captions above stay only when nothing could be cut out
+    try:
+        tband = (int(round(lay.box[0] * SEQ_W / lay.width)), top, int(round(lay.box[2] * SEQ_W / lay.width)), bottom)
+        texts = T.band_texts(short, lay.fps, tband, media / "band")
+    except Exception as e:  # noqa: BLE001
+        texts = []
+        rep["texts_error"] = f"{type(e).__name__}: {e}"
+    if texts:
+        if caps and tracks and tracks[-1] and tracks[-1][0].get("id", "").startswith("caption-"):
+            tracks.pop()
+        for n_tr, tr in enumerate(T.tracks_for(texts)):
+            tracks.append([still_clip(f"text-{n_tr + 1}-{k + 1}", png, int(round(s0 / lay.fps * SEQ_FPS)),
+                                      int(round((e0 + 1) / lay.fps * SEQ_FPS))) for k, (s0, e0, png) in enumerate(tr)])
+        rep["texts"] = len(texts)
+        rep["captions_from"] = f"cut out of the Short: {len(texts)} texts"
     xml = join(folder, lay, tracks, title=lay.headline or folder.name)
     rep["xml"] = str(xml)
     rep["freezes"] = getattr(join, "freezes", 0)

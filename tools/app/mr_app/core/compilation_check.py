@@ -149,6 +149,23 @@ def check(competitor: Path, copy: Path, lay: C.Layout, caption_rows: tuple[int, 
         "sound": rep["sound"].get("corr", 0) > 0.9 and abs(rep["sound"].get("offset_ms", 99)) <= 20,
     }
     rep["all_pass"] = all(rep["pass"].values())
+    # 5 Dec: every part on its own frames (a part still waiting for its movie file fails alone, the others can pass)
+    rep["parts"] = []
+    for p in lay.parts:
+        a, b = p.first, min(p.last, n - 1)
+        inside = lambda xs, a=a, b=b: [x for x in xs if a <= x <= b]          # noqa: E731
+        bad = inside([x[0] for x in rep["picture_bad"]])
+        cm = inside([c for c in rep["cuts"]["missing"] if c != a])
+        ce = inside([c for c in rep["cuts"]["extra"] if c != a])
+        capb = inside(rep["captions"].get("beyond_1_frame") or []) + inside(rep["captions"].get("iou_low_frames") or [])
+        hb = inside(rep["headline"]["bad_frames"])
+        tb = inside(rep["titles"]["bad_frames"])
+        rep["parts"].append({"index": p.index, "title": p.title, "frames": [a, b], "state": p.state,
+                             "picture_bad": len(bad), "picture_bad_first": bad[:12], "cuts_missing": cm,
+                             "cuts_extra": ce, "caption_bad": len(capb), "caption_bad_first": capb[:12],
+                             "headline_bad": len(hb), "titles_bad": len(tb),
+                             "zncc_mean": round(float(np.mean(zs[a:b + 1])), 4) if zs[a:b + 1] else None,
+                             "pass": not (bad or cm or ce or capb or hb or tb)})
     if out:
         Path(out).write_text(json.dumps(rep, indent=1), encoding="utf-8")
     return rep

@@ -314,3 +314,47 @@ def test_a_keyframe_that_fits_is_still_copied():
     m = _M(list(range(0, 200000, 400)))
     g, _why = K.plan_groups(m, [(93000, 93600)], 400, 20.0, 0.9, exact_cut=True)
     assert g and not any(x.encode for x in g)
+
+
+# -- texts on the picture (captions and name cards) cut out of the Short ----------------------------------------------
+
+def _text_video(path: Path, n: int = 24, on: tuple[int, int] = (6, 17)) -> Path:
+    from PIL import Image, ImageDraw, ImageFont
+    from mr_app.core import compilation_text as T
+    font = next((f for f in T.candidate_fonts() if "arial" in f.name.lower()), None) or T.candidate_fonts()[0]
+    rng = np.random.default_rng(3)
+    frames = []
+    for i in range(n):
+        a = (rng.random((960, 540, 3)) * 120 + 40).astype(np.uint8)        # a moving, mid-grey picture
+        a[100:140, 60:200] = 250                                           # a bright spot with no outline
+        im = Image.fromarray(a)
+        if on[0] <= i <= on[1]:
+            ImageDraw.Draw(im).text((120, 600), "Keaton was here", font=ImageFont.truetype(str(font), 44),
+                                    fill=(255, 255, 255), stroke_width=4, stroke_fill=(0, 0, 0))
+        frames.append(np.asarray(im))
+    p = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "540x960",
+                          "-r", "60", "-i", "-", "-c:v", "libx264", "-crf", "8", "-pix_fmt", "yuv444p", str(path)],
+                         stdin=subprocess.PIPE)
+    p.communicate(b"".join(f.tobytes() for f in frames))
+    return path
+
+
+def test_a_text_on_the_picture_is_cut_out_on_its_frames(tmp_path):
+    from mr_app.core import compilation_text as T
+    v = _text_video(tmp_path / "s.mp4")
+    items = T.band_texts(v, 60.0, (0, 200, 1080, 1700), tmp_path / "t")
+    assert len(items) == 1
+    s, e, png = items[0]
+    assert (s, e) == (6, 17)
+    from PIL import Image
+    a = np.asarray(Image.open(png))
+    ys, xs = np.where(a[..., 3] > 0)
+    assert 1180 < ys.min() and ys.max() < 1320 and xs.min() > 200            # the words' place (x2 of 600, 120)
+    assert a[100 * 2:140 * 2, 60 * 2:200 * 2, 3].max() == 0                  # the bright spot is not a text
+    assert "keaton" in T.band_texts.read[0][2].lower()
+
+
+def test_texts_at_the_same_time_go_on_different_tracks():
+    from mr_app.core import compilation_text as T
+    tr = T.tracks_for([(0, 10, Path("a")), (5, 20, Path("b")), (12, 30, Path("c"))])
+    assert [[x[2].name for x in t] for t in tr] == [["a", "c"], ["b"]]
