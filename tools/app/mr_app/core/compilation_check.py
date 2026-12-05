@@ -106,8 +106,12 @@ def check(competitor: Path, copy: Path, lay: C.Layout, caption_rows: tuple[int, 
     # captions
     if cap:
         def wm(a):
+            # the caption's letters only: white AND ringed by their dark outline (4 Dec: a white coat behind the
+            # caption counted as letters in both videos and pulled the overlap down)
+            from . import compilation_text as T
             z = a[:, cap[0]:cap[1], bx0:bx1]
-            return z.min(axis=3) > 200
+            m = z.min(axis=3) > 200
+            return np.stack([T.outlined(m[i], z[i], ring=2) for i in range(len(m))])
         mc, mm = wm(comp), wm(mine)
         on_c = mc.sum(axis=(1, 2)) > 40
         on_m = mm.sum(axis=(1, 2)) > 40

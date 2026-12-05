@@ -213,3 +213,76 @@ def caption_png(text: str, st: CapStyle, out: Path) -> Path:
     out.parent.mkdir(parents=True, exist_ok=True)
     im.save(out)
     return out
+
+
+def competitor_captions(short: Path, fps: float, band: tuple[int, int, int, int], rows: tuple[int, int],
+                        min_px: int = 40, same_iou: float = 0.6) -> list[tuple[int, int, str]]:
+    """4 Dec: the competitor's own captions, frame-exact: (first frame, last frame, words). On every frame (1080x1920)
+    the white letters in the caption rows; a run of frames with the same letters (overlap >= ``same_iou``) is one
+    caption; its words read by OCR on its middle frame. A compilation copies these -- the parts' edits group and time
+    the words by your caption rules, not as the competitor did."""
+    import subprocess
+    from . import compilation as C
+    x0, _y0, x1, _y1 = band
+    r0, r1 = max(0, rows[0]), min(H, rows[1])
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(short), "-vf", f"scale={W}:{H}:flags=area,"
+                          f"crop={x1 - x0}:{r1 - r0}:{x0}:{r0}", "-fps_mode", "passthrough", "-f", "rawvideo",
+                          "-pix_fmt", "rgb24", "-"], capture_output=True, timeout=3600).stdout
+    a = np.frombuffer(raw, np.uint8).reshape(-1, r1 - r0, x1 - x0, 3)
+    masks = a.min(axis=3) > 200
+    on = masks.reshape(len(masks), -1).sum(axis=1) > min_px
+    runs: list[list[int]] = []
+    for i in range(len(masks)):
+        if not on[i]:
+            continue
+        if runs and runs[-1][1] == i - 1:
+            ref = masks[runs[-1][0]]
+            iou = np.logical_and(ref, masks[i]).sum() / max(1, np.logical_or(ref, masks[i]).sum())
+            if iou >= same_iou:
+                runs[-1][1] = i
+                continue
+        runs.append([i, i])
+    out = []
+    for s, e in runs:
+        if e - s < 2:                       # a flicker of 1-2 frames (a bright spot in the picture) is no caption
+            continue
+        votes: dict[str, int] = {}
+        for k in sorted({s + (e - s) * q // 6 for q in (1, 2, 3, 4, 5)}):
+            # the letters alone (black on white, the picture behind them gone): "MON" was read for "Now" over the
+            # moving picture
+            m = outlined(masks[k], a[k])
+            clean = np.where(m, 0, 255).astype(np.uint8)
+            clean = np.pad(clean, 16, constant_values=255).repeat(2, axis=0).repeat(2, axis=1)   # 2x: steadier
+            clean = np.repeat(clean[..., None], 3, axis=2)
+            t, _items = C.ocr_text(np.ascontiguousarray(clean))
+            t = t.strip()
+            if t:
+                votes[t] = votes.get(t, 0) + 1
+        if votes:
+            text = max(votes, key=lambda t: (votes[t], len(t)))
+            out.append((s, e, text))
+    return out
+
+
+def outlined(mask: np.ndarray, rgb: np.ndarray, ring: int = 3, dark: float = 90.0) -> np.ndarray:
+    """Only the white shapes ringed by dark pixels (a caption's letters have their outline / shadow; a bright spot
+    of the picture has not: "4 fęel after surgery" was read with one). Without a dark ring around any shape (a
+    caption style with no outline) the mask stays as it is."""
+    from scipy import ndimage
+    lab, n = ndimage.label(mask)
+    if n == 0:
+        return mask
+    lum = rgb.astype(np.float32).mean(axis=2)
+    keep = np.zeros(n + 1, bool)
+    for i, sl in enumerate(ndimage.find_objects(lab), start=1):
+        if sl is None:
+            continue
+        y0, y1 = max(0, sl[0].start - ring), min(mask.shape[0], sl[0].stop + ring)
+        x0, x1 = max(0, sl[1].start - ring), min(mask.shape[1], sl[1].stop + ring)
+        comp = lab[y0:y1, x0:x1] == i
+        rim = ndimage.binary_dilation(comp, iterations=ring) & ~comp & ~mask[y0:y1, x0:x1]
+        if rim.any() and float(lum[y0:y1, x0:x1][rim].mean()) < dark:
+            keep[i] = True
+    if not keep.any():
+        return mask
+    return keep[lab]

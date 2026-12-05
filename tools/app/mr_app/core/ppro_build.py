@@ -235,6 +235,10 @@ def project_op(op: str, prproj: Path, save: bool = False, timeout: float = 600.0
     ops = {"op": op, "project": str(Path(prproj).resolve()).replace("\\", "/"), "save": save}
     code = ("var OPS = " + json.dumps(ops) + ";\n$.evalFile(new File("
             + json.dumps(str(jsx_dir() / "project_ops.jsx").replace("\\", "/")) + "));")
+    if op != "close":
+        ppro_bridge.ensure_running(Path(prproj))
+    elif not ppro_bridge.alive():
+        return {"ok": True, "errors": [], "open_projects": 0}       # (Premiere closed: nothing is open)
     return ppro_bridge.run_json(code, timeout, op)
 
 
@@ -264,6 +268,7 @@ def render(prproj: Path, out: Path, first: int = -1, last: int = -1, sequence: s
           "from": first, "to": last}
     code = ("var RS = " + json.dumps(rs) + ";\n$.evalFile(new File("
             + json.dumps(str(jsx_dir() / "render_sequence.jsx").replace("\\", "/")) + "));")
+    ppro_bridge.ensure_running(Path(prproj))
     return ppro_bridge.run_json(code, timeout, "render", close_messages=False)
 
 
