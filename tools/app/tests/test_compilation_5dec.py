@@ -396,3 +396,14 @@ def test_a_hung_close_ends_premiere_only_when_it_holds_that_very_project(tmp_pat
     with pytest.raises(ppro_bridge.BridgeError):
         ppro_build._close_or_end(target)
     assert killed == []                                 # another project open in Premiere: never ended
+
+
+def test_a_frames_picture_is_moved_by_its_own_measure():
+    w, h = 16, 8
+    y = np.zeros((h, w), np.uint8)
+    y[4, 5] = 200
+    uv = np.full((h // 2) * (w // 2), 128, np.uint8)
+    out = CP._shift_yuv(y.tobytes() + uv.tobytes() + uv.tobytes(), w, h, 3, -2)
+    y2 = np.frombuffer(out, np.uint8, w * h).reshape(h, w)
+    assert np.unravel_index(int(np.argmax(y2)), y2.shape) == (2, 8)   # 3 px right, 2 px up
+    assert len(out) == w * h * 3 // 2

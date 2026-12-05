@@ -430,6 +430,20 @@ def _frames_from(src: Path, first: int, fps: float, size: tuple[int, int] | None
         proc.wait()
 
 
+def _shift_yuv(buf: bytes, w: int, h: int, dx: float, dy: float) -> bytes:
+    """A yuv420p frame's picture moved by (dx, dy) of its own pixels (edges repeated)."""
+    import cv2
+    y = np.frombuffer(buf, np.uint8, w * h).reshape(h, w)
+    u = np.frombuffer(buf, np.uint8, (w // 2) * (h // 2), w * h).reshape(h // 2, w // 2)
+    v = np.frombuffer(buf, np.uint8, (w // 2) * (h // 2), w * h + (w // 2) * (h // 2)).reshape(h // 2, w // 2)
+    m1 = np.float32([[1, 0, dx], [0, 1, dy]])
+    m2 = np.float32([[1, 0, dx / 2], [0, 1, dy / 2]])
+    y2 = cv2.warpAffine(y, m1, (w, h), borderMode=cv2.BORDER_REPLICATE)
+    u2 = cv2.warpAffine(u, m2, (w // 2, h // 2), borderMode=cv2.BORDER_REPLICATE)
+    v2 = cv2.warpAffine(v, m2, (w // 2, h // 2), borderMode=cv2.BORDER_REPLICATE)
+    return y2.tobytes() + u2.tobytes() + v2.tobytes()
+
+
 def raw_rates(lay: C.Layout) -> dict[str, float]:
     """The movie's own frame rate behind every part's Topaz picture ({the enhanced file's path: fps})."""
     from fractions import Fraction
@@ -530,8 +544,95 @@ def grade_png(png: Path, grade: list) -> None:
     Image.fromarray(np.clip(a, 0, 255).astype(np.uint8), "RGBA").save(png)
 
 
+MOVE_STEP = 4                 # a moving clip's position is measured every this many frames (then in between)
+MOVE_MIN_GAIN = 0.03          # ... and kept only when the clip then matches the Short this much better on average
+
+
+def measure_moves(xml: Path, short: Path, lay: C.Layout) -> dict[str, list]:
+    """5 Dec (F&F's moving shots: the Short's picture moved against the movie's by up to 28 px from frame to frame -- a
+    moving crop): each V1 clip's position measured on the Short every MOVE_STEP frames (OpenCV ECC, translation, the
+    band's upper part), smoothed, in between interpolated -- {clip id: [(dx, dy) sequence px per frame]} for the clips
+    it helps (MOVE_MIN_GAIN). The bake moves each frame's picture by its own (dx, dy)."""
+    import cv2
+    from . import compilation_text as T
+    root = ET.parse(xml).getroot()
+    tracks = root.find(".//sequence").findall("media/video/track")
+    files = {f.get("id"): f for f in root.iter("file") if len(f)}
+    sy = SEQ_H / lay.height
+    top, bottom = int(round(lay.box[1] * sy)), int(round(lay.box[3] * sy))
+    r0, r1 = (top + 8) // 2, (top + int((bottom - top) * 0.55)) // 2
+
+    def z(a, b):
+        a = a - a.mean()
+        b = b - b.mean()
+        d = np.sqrt((a * a).sum() * (b * b).sum())
+        return float((a * b).sum() / d) if d > 0 else 0.0
+
+    out: dict[str, list] = {}
+    for c in (tracks[0].findall("clipitem") if tracks else []):
+        fc = _clip_facts(c, files)
+        if fc is None or fc["end"] - fc["start"] < 2 * MOVE_STEP:
+            continue
+        pr = C.probe(fc["src"])
+        sf, w, h = pr["fps"], pr["width"], pr["height"]
+        g = 0.5 * fc["scale"] / 100.0
+        sw, sh = max(2, int(round(w * g)) // 2 * 2), max(2, int(round(h * g)) // 2 * 2)
+        pos = (SEQ_W / 2 + fc["hz"] * w, SEQ_H / 2 + fc["vt"] * h)
+        M = np.float32([[1, 0, 0.5 * pos[0] - sw / 2], [0, 1, 0.5 * pos[1] - sh / 2]])
+        n = fc["end"] - fc["start"]
+        js = list(range(0, n, MOVE_STEP)) + ([n - 1] if (n - 1) % MOVE_STEP else [])
+        idx = [int(np.floor((fc["in"] + j) * fc["speed"] / fc["rate"] * sf + 1e-6)) for j in js]
+        frames, cur = {}, idx[0] - 1
+        for b in _frames_from(fc["src"], idx[0], sf, (sw, sh), "gray"):
+            cur += 1
+            if cur in idx:
+                frames[cur] = np.frombuffer(b, np.uint8).reshape(sh, sw).astype(np.float32)
+            if cur >= idx[-1]:
+                break
+        pts, gain = [], []
+        for j, fi in zip(js, idx):
+            fr = frames.get(fi)
+            if fr is None:
+                continue
+            try:
+                comp = T.to_canvas(C.frame_rgb(short, int((fc["start"] + j) / SEQ_FPS * lay.fps), lay.fps))
+            except Exception:  # noqa: BLE001
+                continue
+            comp = cv2.resize(comp.astype(np.float32).mean(2), (SEQ_W // 2, SEQ_H // 2),
+                              interpolation=cv2.INTER_AREA)[r0:r1]
+            placed = cv2.warpAffine(fr, M, (SEQ_W // 2, SEQ_H // 2))[r0:r1]
+            W = np.eye(2, 3, dtype=np.float32)
+            try:
+                cc, W = cv2.findTransformECC(comp, placed, W, cv2.MOTION_TRANSLATION,
+                                             (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 100, 1e-5), None, 5)
+            except cv2.error:
+                continue
+            t = (float(W[0, 2]), float(W[1, 2]))
+            moved = cv2.warpAffine(placed, np.float32([[1, 0, -t[0]], [0, 1, -t[1]]]), (placed.shape[1], placed.shape[0]))
+            before, after = z(comp, placed), z(comp, moved)
+            if after > before and abs(t[0]) < 40 and abs(t[1]) < 40:
+                pts.append((j, -2 * t[0], -2 * t[1]))     # (sequence px: the picture goes this way)
+                gain.append(after - before)
+            else:
+                pts.append((j, 0.0, 0.0))
+                gain.append(0.0)
+        if len(pts) < 2 or float(np.mean(gain)) < MOVE_MIN_GAIN:
+            continue
+        jj = np.array([p[0] for p in pts], np.float32)
+        dx = np.array([p[1] for p in pts], np.float32)
+        dy = np.array([p[2] for p in pts], np.float32)
+        if len(dx) >= 3:                                  # a lone wrong measure does not make the picture jump
+            dx = np.array([np.median(dx[max(0, i - 1):i + 2]) for i in range(len(dx))], np.float32)
+            dy = np.array([np.median(dy[max(0, i - 1):i + 2]) for i in range(len(dy))], np.float32)
+        allj = np.arange(n, dtype=np.float32)
+        out[c.get("id")] = [(round(float(a), 2), round(float(b), 2)) for a, b in
+                            zip(np.interp(allj, jj, dx), np.interp(allj, jj, dy))]
+    return out
+
+
 def bake_retimed(folder: Path, xml: Path, holds: dict[str, float] | None = None,
-                 grades: dict[str, list] | None = None, stretches: dict[str, float] | None = None) -> int:
+                 grades: dict[str, list] | None = None, stretches: dict[str, float] | None = None,
+                 moves: dict[str, list] | None = None) -> int:
     """5 Dec: Premiere's build places every clip at 100 % (its scripting has no speed): a clip the competitor slowed
     down or sped up (Batman: one at 50 %, one at 98.7 %) showed the wrong frames -- past the piece's end: black. For a
     compilation every such clip's frames are written into a clip of their own (60 fps, the very source frame each
@@ -554,7 +655,8 @@ def bake_retimed(folder: Path, xml: Path, holds: dict[str, float] | None = None,
             continue
         rf = holds.get(os.path.normcase(str(Path(fc["src"]).resolve())))
         grade = (grades or {}).get((c.get("id") or "").split("-")[0] + "-")
-        if abs(fc["speed"] - 1.0) < 1e-6 and not rf and not grade:
+        mv = (moves or {}).get(c.get("id") or "")
+        if abs(fc["speed"] - 1.0) < 1e-6 and not rf and not grade and not mv:
             continue
         pr = C.probe(fc["src"])
         sf, w, h = pr["fps"], pr["width"], pr["height"]
@@ -585,11 +687,15 @@ def bake_retimed(folder: Path, xml: Path, holds: dict[str, float] | None = None,
             cur, buf = want[0] - 1, None
             it = _frames_from(fc["src"], want[0], sf)
             try:
-                for k in want:
+                for jn, k in enumerate(want):
                     while cur < k:
                         buf = next(it)
                         cur += 1
-                    enc.stdin.write(buf)
+                    if mv and jn < len(mv) and (abs(mv[jn][0]) > 0.25 or abs(mv[jn][1]) > 0.25):
+                        enc.stdin.write(_shift_yuv(buf, w, h, mv[jn][0] * 100.0 / fc["scale"],
+                                                   mv[jn][1] * 100.0 / fc["scale"]))
+                    else:
+                        enc.stdin.write(buf)
             except (StopIteration, OSError):
                 pass
             finally:
@@ -990,7 +1096,13 @@ def finish(folder: Path, zip_it: bool = True, build: bool = True) -> dict:
                          if r.get("changed") and r.get("stretch")}
         except (OSError, ValueError):
             stretches = {}
-        rep["speed_baked"] = bake_retimed(folder, xml, raw_rates(lay), grades, stretches)
+        try:
+            moves = measure_moves(xml, short, lay)
+        except Exception as e:  # noqa: BLE001
+            moves, rep["moves_error"] = {}, f"{type(e).__name__}: {e}"
+        rep["moves"] = {k: len(v) for k, v in moves.items()}
+        (folder / "edit" / "extras" / "moves.json").write_text(json.dumps(moves), encoding="utf-8")
+        rep["speed_baked"] = bake_retimed(folder, xml, raw_rates(lay), grades, stretches, moves)
     except Exception as e:  # noqa: BLE001
         rep["speed_baked"] = f"{type(e).__name__}: {e}"
     rep["freezes"] = getattr(join, "freezes", 0)
