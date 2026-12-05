@@ -11,12 +11,13 @@ For Gvidas. The short part first, the details after it. (The 4 Dec report is fur
 - **Elf is not on this PC** (searched on every drive). Its part waits for the file: the row says "need the movie file:
   Elf" with the button **"Add the movie file..."**. The other parts finished anyway; Elf's 4.9 s are empty in the
   timeline until you add the file -- then the compilation is made again by itself (Elf edited, Topaz, joined, zipped).
-- **The finished zip: `D:\Shared\Projects\2026-12-05_Compilation h4n_-7_7Pqs.zip` (575 MB, under 1 GB)**. Inside:
+- **The finished zip: `D:\Shared\Projects\2026-12-05_Compilation h4n_-7_7Pqs.zip` (574 MB, under 1 GB)**. Inside:
   `edit\2026-12-05_Compilation h4n_-7_7Pqs_edit.prproj` (double-click it) and `HOW TO OPEN.txt`.
 - **The checker does NOT pass yet** -- what is the same, what is not, and why, is in "The checker" below. In short:
-  the headline and the titles pass; The Mask's picture is close (0.94); the rest differs because of things the Short
-  did that the app cannot copy (yet): it brightened (graded) the picture, put an old-film scratch texture over each
-  part's end, its sound is not the movies' sound, and its picture is 2160x3804 (not exactly 9:16).
+  the headline and the titles pass; The Mask's picture is close (0.96), Batman 0.83, F&F 0.74; the captions overlap
+  81 %. What still differs are things the Short did that a clip cannot copy (yet): an old-film scratch texture over
+  each part's end, a moving crop / speed change inside F&F's moving shots, and its sound is not the movies' sound
+  (a mix of its own). Its brightening (colour grade) and its slight stretching of pictures ARE copied now.
 
 ## What you must do
 
@@ -60,8 +61,10 @@ For Gvidas. The short part first, the details after it. (The 4 Dec report is fur
   measured on the Short (each colour channel, on the aligned pictures) and put into its clips and freezes.
 - The movie list is searched again when a title is not found (yesterday's list did not have `D:\Shared\Movies`).
 - **Premiere stopped answering** after a "close the project" that never came back (every job after it waited 10
-  minutes). The close now waits 90 s; then, only if the project open in Premiere is this compilation's own build,
-  Premiere is ended (anything of yours open: left alone). A build that failed half way now keeps its own file's
+  minutes; it happened on every build of this compilation's project after its clips were baked -- Premiere 24.0 with
+  that project, not a message box: none was open). A close now waits 90 s; then, only if the project open in
+  Premiere is that very file (the app's own build), Premiere is ended -- a Premiere with anything else open is never
+  ended. The build saves the project before it closes it: the last build passed its check this way. A build that failed half way now keeps its own file's
   fingerprint (the next build refused it as "not built by the app").
 - When a clip got its own file, the first clip's `<file>` (which holds the media's whole description; the others only
   name it) went with it, and the later clips lost their media. The description now moves to the next clip.
@@ -70,32 +73,34 @@ For Gvidas. The short part first, the details after it. (The 4 Dec report is fur
 
 Each run I fixed what the checker showed and made it again (the runs below are the same Short; the newest last).
 
-| | first run (old code) | run 2 | **now (run 6)** |
+| | first run (old code) | run 2 | **now (run 9, the last)** |
 |---|---|---|---|
 | headline (difference, 0-255; pass <= 6) | 1.4 PASS | 1.4 PASS | **1.4 PASS** |
-| titles under the picture | 0.9 PASS | 0.5 PASS | **0.65 PASS** |
+| titles under the picture | 0.9 PASS | 0.5 PASS | **0.66 PASS** |
 | caption letters overlap (pass >= 0.6) | 0.08 | 0.80 | **0.81** |
-| Batman picture (ZNCC, 1 = the same) | 0.73 | 0.76 | **0.80** |
-| F&F picture | 0.46 | 0.62 | **0.75** |
-| The Mask picture | 0.74 | 0.85 | **0.94** |
+| Batman picture (ZNCC, 1 = the same) | 0.73 | 0.76 | **0.83** |
+| F&F picture | 0.46 | 0.62 | **0.74** (bad frames 286 -> 246) |
+| The Mask picture | 0.74 | 0.85 | **0.96** |
 | Elf | -- | -- | no movie file: empty |
-| the zip | none (C:) | 923 MB | **575 MB** |
+| the zip | none (C:) | 923 MB | **574 MB** |
 
 **Still not the same, and why** (checked one by one):
 1. **Elf**: no movie file on this PC -- its 294 frames are empty. Add the file and it is made.
-2. **The picture's shape**: the Short is 2160x3804 -- not exactly 9:16. In a 1080x1920 project its picture is 1 %
-   taller than wide compared to the copy (measured: after aligning, scale 1.007 across and 0.994 down). A Premiere clip
-   has one Scale, so the copy is off by up to 3 px at the band's edges -- enough to pull the frame-by-frame likeness
-   down in busy pictures (F&F's crowd: 0.75; aligned, the very same frames match at 0.95). Making the sequence the
-   Short's own shape (1080x1902) would fix it; I did not do that without asking (your projects are 1080x1920).
+2. **The Fast and the Furious (0.74)**: checked frame by frame. Its fixed shots now match (the competitor had
+   stretched them 1-3 % taller -- measured and baked into each clip). Its moving shots (5.3-6.1 s) do not: there the
+   Short's picture moves against the movie's by up to 28 px from frame to frame, and the best-matching moment jumps
+   a few frames back and forth -- a moving crop or a speed change INSIDE the clip, which a clip with one position and
+   one speed (your rule since night 3: one fixed framing per clip) cannot copy. Its last 1.6 s are a freeze under
+   the scratch texture (3.).
+   (The Short is also 2160x3804, not exactly 9:16; I measured that this 1 % is NOT what costs the likeness.)
 3. **The old-film texture**: the last ~1.5 s of every part has scratches and dust drawn over the picture. That is an
    overlay the competitor added; there is no such file here to copy.
 4. **The sound**: the Short's sound is not the movies' own sound track: its waveform matches the copy's at only
    -0.04 (Batman), -0.16 (F&F), 0.36 (The Mask) (1 = the same), it is 2-5x louder, with loud moments where the movie is
    quiet; the edit's own sound step found the movie's sound in only 4 of 18 / 10 of 16 / 7 of 24 windows. The copy
    plays the movie's real sound. (Copying the Short's sound would be the competitor's mix, not the movie: your call.)
-5. **Cuts**: The Mask's cuts are all on the same frames; F&F's on 511 too. Batman's first cut is 2 frames off (57:
-   the dark first shot -- the known weak spot of the picture search), and F&F's cuts 384 / 440 are on the timeline at
+5. **Cuts**: The Mask's cuts are all on the same frames; F&F's on 511 too. Batman's first cut is 1 frame off (57 /
+   58: the dark first shot -- the known weak spot of the picture search), and F&F's cuts 384 / 440 are on the timeline at
    384 / 440 but the checker's cut finder does not see them in the copy (the dark, softer copy's picture changes less
    at those cuts than its threshold). Batman's 4 freezes show as 3 extra "cuts" in the copy (each freeze is its own
    still; in the Short the texture hides the steps).
@@ -104,10 +109,13 @@ Each run I fixed what the checker showed and made it again (the runs below are t
 
 ## Tests
 
-- New: `tools\app\tests\test_compilation_5dec.py` (23 tests: the row's parts and buttons after a restart, the split
+- New: `tools\app\tests\test_compilation_5dec.py` (24 tests: the row's parts and buttons after a restart, the split
   by title and picture, 1:1 switches, freeze stills, one piece per part, one run per compilation, small pieces,
-  exact-frame pieces, text cut-out, the media description handed on). All compilation tests: 31 passed.
-- Full suites: see the end of this section (filled in when they finished).
+  exact-frame pieces, text cut-out, the media description handed on, a hung Premiere ended only when it holds
+  that very project). All compilation + Premiere build tests: 38 passed.
+- Full suites (GPU hidden): **app 1579 passed, 15 skipped, 0 failed**; **match_cuts 1752 passed, 102 skipped, 1
+  failed** -- `test_every_raw_frame_is_indexed_and_searched_exactly_on_the_gpu` hit its time limit while my compilation
+  was baking on the CPU at the same moment; run alone afterwards it passes (20 s). I did not change that code.
 
 ## Space (nothing of yours deleted; all of this is mine and can go)
 
@@ -135,7 +143,9 @@ not needed any more; they can go when the laptop's app is closed.
   (keep_piece's exact-frame piece; retimed clips rounded). Neither is on for your normal videos.
 - `work\h5\page_run.py <link>` / `--go-on <folder part>`: the Compilation page driven like a person (offscreen);
   `work\h5\check_run.py <folder> <tag>`: Premiere render + checker.
-- Next steps for 1:1: the sequence in the Short's own shape (1080x1902), and the texture / sound questions above.
+- Next steps for 1:1: the clips are baked frame by frame already -- a moving crop (F&F's moving shots) could be
+  baked too, each frame with its own measured position (refit_framing per frame instead of per clip); then the
+  texture / sound questions above (both need your decision).
 
 ---
 
