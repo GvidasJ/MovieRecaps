@@ -1,3 +1,144 @@
+# Report -- 5 Dec 2026: the laptop's Compilation test fixed, and the Short made again on the PC
+
+For Gvidas. The short part first, the details after it. (The 4 Dec report is further down, unchanged.)
+
+## The short part
+
+- **All 6 problems of the laptop's test are fixed** (each: what was wrong and what I changed is in the table below).
+- **The Short was made again from the Compilation page on this PC**, a fresh folder, end to end: split into its **4
+  parts** (Elf too), the 3 movies found in `D:\Shared\Movies`, 3 edits **PASS**, **the PC's own Topaz** on the 3
+  parts (8 minutes, one small piece each), the Premiere project built and checked, the zip made.
+- **Elf is not on this PC** (searched on every drive). Its part waits for the file: the row says "need the movie file:
+  Elf" with the button **"Add the movie file..."**. The other parts finished anyway; Elf's 4.9 s are empty in the
+  timeline until you add the file -- then the compilation is made again by itself (Elf edited, Topaz, joined, zipped).
+- **The finished zip: `D:\Shared\Projects\2026-12-05_Compilation h4n_-7_7Pqs.zip` (575 MB, under 1 GB)**. Inside:
+  `edit\2026-12-05_Compilation h4n_-7_7Pqs_edit.prproj` (double-click it) and `HOW TO OPEN.txt`.
+- **The checker does NOT pass yet** -- what is the same, what is not, and why, is in "The checker" below. In short:
+  the headline and the titles pass; The Mask's picture is close (0.94); the rest differs because of things the Short
+  did that the app cannot copy (yet): it brightened (graded) the picture, put an old-film scratch texture over each
+  part's end, its sound is not the movies' sound, and its picture is 2160x3804 (not exactly 9:16).
+
+## What you must do
+
+1. **Laptop:** close the app, `git pull`, open the app. The Compilation page shows its rows with their parts again.
+2. **For Elf:** Compilation page -> the row "Actors Who Refused..." -> part 4 "Elf" -> **Add the movie file...**
+   (any file with "Elf" in its name). Everything else goes by itself.
+3. Nothing else. Compilations are now made in **"Save projects to"** when that folder is on the computer itself (the
+   PC: `D:\Shared\Projects`); see "Also found" for why.
+
+## What was wrong, what I changed
+
+| # | your problem | what was wrong | what I changed |
+|---|---|---|---|
+| 1 | an empty row on the Compilation page, also after a restart | the row is a "card" that already has its own layout; the code put a SECOND layout on it, which Qt silently refuses -- the title, the parts and the buttons were never shown | everything goes into the card's own layout; the parts are rebuilt as one block each time; a new **Go on** button; the row's last words are saved in `compilation.json` and shown again after a restart; a folder still waiting to be downloaded comes back too |
+| 2 | Elf was joined to The Mask | OCR read nothing under Elf's picture (one short italic word on a 2160 px wide strip), and a shot without a title was joined to the part before. Also found: **this Short changes its title 24 frames AFTER the picture changes movie** (The Mask's first 24 frames still say "The Fast and the Furious") | a new part starts where the title's LETTERS change (their pixels, whatever OCR reads), and it starts at the picture's own last cut before that (the picture changing source). OCR reads the title again on the letters' own box when the whole strip reads nothing ("Elf" is read now). Result: Batman 0-5.33 s, F&F 5.33-10.10, The Mask 10.10-17.03, **Elf 17.03-21.93** |
+| 3 | mini cuts joined; a freeze "to redo by hand" | the parts were edited with your normal rules: cuts of a few frames joined into the clip before, pauses cut out, "keep the previous framing under 250 px", continuous pieces joined, every clip at 100 % speed, "B-roll follows the audio", a freeze "played on" as moving picture -- and Premiere's build cannot set a clip's speed at all | a part is edited **1:1**: no mini cuts (`--min-clip 0`), no pause cut (`--keep-silence`), every clip its own framing (`--min-move 0`), the mirror kept, a repeated moment kept, the competitor's freezes and cutaways kept (`--audio-lines`, no B-roll replacing), **the competitor's own clip speeds** (new switch), no joining of pieces. **A freeze becomes a still of its exact frame** on the timeline, and **a slowed / sped-up clip is written into its own clip** with exactly the frames the Short shows (Batman has one at 50 %: it showed black before). Batman now has **9 picture clips** (5 moving + 4 freezes, the laptop's had 3) -- nothing left to do by hand |
+| 4 | Topaz pieces sent twice; "_all" thrown away, bigger "_all2" | three senders for one part: the edit's own end, the compilation's script, and the app's 5-minute sweep (it sends a piece for every finished edit whose piece is "skipped"); whoever came second made a new piece and removed the first | **one run per compilation** (a lock file with a heartbeat: a second run, from the page or a script, says "another run works on this compilation" and stops); **one piece per part** (a send lock per project; never a second piece while the first is alive); the app's sweep leaves compilation parts alone; the part's own edit no longer sends. The piece is **only what the part plays, 1 s around it** (Batman: 7.4 s / 6.5 MB -- the laptop's was 25.6 s / 33 MB) |
+| 5 | the computer's own Topaz, also from the page | parts were marked "for the PC" even on the laptop, and the PC's Topaz worker is OFF by default (only the laptop enhances) -- so nothing enhanced them | each compilation has **its own Topaz folder** (`<compilation>\topaz`: nobody else's worker looks there, no name clash with `D:\Shared\Enhance`) and **the compilation's run enhances its pieces itself, on the computer it runs on**, one part after another, then takes them back and swaps them in. The same from the page and from a script. On this PC: 3 parts in 8 minutes |
+| 6 | Batman kept the whole movie | a piece's start must make every clip's shift a whole number on ITS scale; for a 60 fps clip of a 23.976 fps movie that is a multiple of 400 frames -- the old code did not count the clip's scale, failed, and kept the whole 1.6 GB movie | the step counts the clip's scale; for a compilation part, when no keyframe fits, the piece is **cut on its exact frame and encoded again** (CRF 12) and checked frame by frame against the movie as before. Batman: **2867 MB -> 61 MB**; F&F 86 MB; The Mask 70 MB |
+
+### Also found and fixed on the way
+
+- **The zip was never made on this PC**: the page made compilations in `input\downloads` (on C:), and since day 17 no
+  zip is made on C:. Compilations are now made in "Save projects to" when that folder is on this computer
+  (`D:\Shared\Projects`: the movies' drive, so every part's movie is a hard link, not a 1.6 GB copy); a compilation's
+  zip is made on any drive (on the laptop too).
+- `frame_rgb` (one frame of the Short) gave the NEXT frame -- headline, titles and captions were read one frame late.
+- Yesterday's caption code (`competitor_captions`) was called but had never been committed: on the laptop the
+  compilation silently fell back to the parts' own captions. Committed.
+- **Every text on the picture is now cut out of the Short itself**: the captions AND the name card at the end of every
+  part ("Keaton (hated the new Batman style)", "Vin Diesel (F&F 2 felt too rushed)" ...) -- white letters with their
+  dark outline, on their exact frames, read by OCR to be sure they are letters (37 texts in this Short). The drawn
+  captions (font measured) stay only as a fallback: for this Short the measure had picked Barlow 124 px, much too big.
+- **Every clip's Scale / Position is fitted again on the Short's own frame** (the part's edit fills the frame's hole and
+  centres the person speaking: every clip was 2-3 % too big and 18 px aside), and **every clip's in point** (+-8
+  frames, the best match with the Short's pictures: Batman's clips were 4-6 frames off).
+- **The Short shows each movie frame 2 or 3 times** (23.976 fps in a 60 fps video); Topaz's 60 fps picture invents
+  the pictures in between. Each Topaz clip now holds the Topaz frame at its movie frame's own moment -- the Short's
+  pattern -- written at the size it is shown (a 4K clip at 45 % is wasted, and Premiere took 10 minutes over them).
+- **The Short's colour grade**: it brightened the picture (F&F about 2.5x, the others 1.3-1.5x). Each part's grade is
+  measured on the Short (each colour channel, on the aligned pictures) and put into its clips and freezes.
+- The movie list is searched again when a title is not found (yesterday's list did not have `D:\Shared\Movies`).
+- **Premiere stopped answering** after a "close the project" that never came back (every job after it waited 10
+  minutes). The close now waits 90 s; then, only if the project open in Premiere is this compilation's own build,
+  Premiere is ended (anything of yours open: left alone). A build that failed half way now keeps its own file's
+  fingerprint (the next build refused it as "not built by the app").
+- When a clip got its own file, the first clip's `<file>` (which holds the media's whole description; the others only
+  name it) went with it, and the later clips lost their media. The description now moves to the next clip.
+
+## The checker (Premiere renders the project; every frame against the Short)
+
+Each run I fixed what the checker showed and made it again (the runs below are the same Short; the newest last).
+
+| | first run (old code) | run 2 | **now (run 6)** |
+|---|---|---|---|
+| headline (difference, 0-255; pass <= 6) | 1.4 PASS | 1.4 PASS | **1.4 PASS** |
+| titles under the picture | 0.9 PASS | 0.5 PASS | **0.65 PASS** |
+| caption letters overlap (pass >= 0.6) | 0.08 | 0.80 | **0.81** |
+| Batman picture (ZNCC, 1 = the same) | 0.73 | 0.76 | **0.80** |
+| F&F picture | 0.46 | 0.62 | **0.75** |
+| The Mask picture | 0.74 | 0.85 | **0.94** |
+| Elf | -- | -- | no movie file: empty |
+| the zip | none (C:) | 923 MB | **575 MB** |
+
+**Still not the same, and why** (checked one by one):
+1. **Elf**: no movie file on this PC -- its 294 frames are empty. Add the file and it is made.
+2. **The picture's shape**: the Short is 2160x3804 -- not exactly 9:16. In a 1080x1920 project its picture is 1 %
+   taller than wide compared to the copy (measured: after aligning, scale 1.007 across and 0.994 down). A Premiere clip
+   has one Scale, so the copy is off by up to 3 px at the band's edges -- enough to pull the frame-by-frame likeness
+   down in busy pictures (F&F's crowd: 0.75; aligned, the very same frames match at 0.95). Making the sequence the
+   Short's own shape (1080x1902) would fix it; I did not do that without asking (your projects are 1080x1920).
+3. **The old-film texture**: the last ~1.5 s of every part has scratches and dust drawn over the picture. That is an
+   overlay the competitor added; there is no such file here to copy.
+4. **The sound**: the Short's sound is not the movies' own sound track: its waveform matches the copy's at only
+   -0.04 (Batman), -0.16 (F&F), 0.36 (The Mask) (1 = the same), it is 2-5x louder, with loud moments where the movie is
+   quiet; the edit's own sound step found the movie's sound in only 4 of 18 / 10 of 16 / 7 of 24 windows. The copy
+   plays the movie's real sound. (Copying the Short's sound would be the competitor's mix, not the movie: your call.)
+5. **Cuts**: The Mask's cuts are all on the same frames; F&F's on 511 too. Batman's first cut is 2 frames off (57:
+   the dark first shot -- the known weak spot of the picture search), and F&F's cuts 384 / 440 are on the timeline at
+   384 / 440 but the checker's cut finder does not see them in the copy (the dark, softer copy's picture changes less
+   at those cuts than its threshold). Batman's 4 freezes show as 3 extra "cuts" in the copy (each freeze is its own
+   still; in the Short the texture hides the steps).
+6. **Captions**: 81 % overlap on average; the frames that fail are the ones under the scratch texture (letters
+   crossed by scratches) and one-frame starts / ends.
+
+## Tests
+
+- New: `tools\app\tests\test_compilation_5dec.py` (23 tests: the row's parts and buttons after a restart, the split
+  by title and picture, 1:1 switches, freeze stills, one piece per part, one run per compilation, small pieces,
+  exact-frame pieces, text cut-out, the media description handed on). All compilation tests: 31 passed.
+- Full suites: see the end of this section (filled in when they finished).
+
+## Space (nothing of yours deleted; all of this is mine and can go)
+
+| folder | size | what |
+|---|---|---|
+| `D:\Shared\Projects\2026-12-05_Compilation h4n_-7_7Pqs` + `.zip` | 0.55 + 0.57 GB | **the result** (keep) |
+| `D:\Shared\Projects\2026-12-05_Compilation-stopped-test h4n_-7_7Pqs` | 6.1 GB | a run I stopped to fix the speed and framing |
+| `D:\Shared\Projects\2026-12-05_Compilation-run2-test h4n_-7_7Pqs` + `.zip` | 0.96 + 0.92 GB | run 2 |
+| `D:\Shared\Projects\_check_h4n_-7_7Pqs_r2` .. `_r6` | 0.3 GB | the checker's renders and results |
+| `input\downloads\2026-12-05_Compilation h4n_-7_7Pqs` + `.zip`, `input\downloads\_check_h4n_-7_7Pqs_c1` | 1.3 GB | the first run (C:) |
+| `work\h5` | small | my scripts: `page_run.py` (drives the Compilation page), `check_run.py` (render + checker), a project file of a stopped build in `moved_aside` |
+
+The laptop's own pieces of last night are still in `D:\Shared\Enhance` (`2026-12-05_01-batman_all2...`,
+`..._02-the-fast-and-the-furious_all2...`, `..._03-the-mask_all2...`): I did not touch them. With the new code they are
+not needed any more; they can go when the laptop's app is closed.
+
+## For the next Claude session
+
+- Compilation code: `core\compilation.py` (`title_parts`: title + picture split; `title_mask`, `read_title`),
+  `core\compilation_parts.py` (`run` with `RunLock`, `edit_part` with `ONE_TO_ONE_ARGS` / `ONE_TO_ONE_ENV`,
+  `send_piece`, `topaz_here`, `_freeze_stills`, `refit_framing`, `refit_timing`, `measure_grade`, `bake_retimed`
+  (speeds, frame holds, grade, shown size), `_drop_file`, `compilations_root`), `core\compilation_text.py`
+  (`band_texts`, `outlined_fast`), `core\compilation_check.py` (now per part, with sound per part).
+- match_cuts: `MATCH_CUTS_COMPETITOR_SPEED=1` (competitor speeds, no B-roll replacing), `MATCH_CUTS_KEEP_EXACT_CUT=1`
+  (keep_piece's exact-frame piece; retimed clips rounded). Neither is on for your normal videos.
+- `work\h5\page_run.py <link>` / `--go-on <folder part>`: the Compilation page driven like a person (offscreen);
+  `work\h5\check_run.py <folder> <tag>`: Premiere render + checker.
+- Next steps for 1:1: the sequence in the Short's own shape (1080x1902), and the texture / sound questions above.
+
+---
+
 # Report -- 4 Dec 2026: Compilation + "Build in Premiere directly" (Claude Code on the PC)
 
 For Gvidas. Written while I work: every step is added when it is done. The short part first.
