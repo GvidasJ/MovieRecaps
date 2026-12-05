@@ -413,7 +413,9 @@ def shift_xml(src: Path, dst: Path, groups: list[Group], raw_fps: Fraction, piec
         s = Fraction(str(_clip_speed(ci)))
         d = Fraction(g.shift) * rate / raw_fps / s
         if d.denominator != 1:
-            if exact:
+            if exact and not (s != 1 and os.environ.get(EXACT_ENV, "").strip() not in ("", "0")):
+                # (5 Dec: with EXACT_ENV -- a compilation part -- a retimed clip is rounded to its nearest step: the
+                # app bakes those clips' frames into their own file afterwards, from the right movie frames)
                 raise RuntimeError(f"clip {ci.get('id')}: the shift {float(d):.3f} is not whole on its scale")
             whole = False
         di = int(round(d))
@@ -444,7 +446,7 @@ def check_clips(before: Path, after: Path, m: Any, piece: Path, groups: list[Gro
     and the new frame is the old one minus the group's shift. {ok, rows, why}."""
     import cv2
     from .conform import ssim
-    from .excerpt import CHECK_SSIM
+    from .excerpt import CHECK_SSIM, _clip_speed
     from .media import VideoReader
 
     def v1(p: Path) -> list[tuple[str, int]]:
@@ -455,6 +457,9 @@ def check_clips(before: Path, after: Path, m: Any, piece: Path, groups: list[Gro
             for ci in tr.findall("clipitem"):
                 f = ci.find("file")
                 if f is not None and f.get("id") == "file-raw":
+                    if (os.environ.get(EXACT_ENV, "").strip() not in ("", "0")
+                            and abs(float(_clip_speed(ci)) - 1.0) > 1e-9):
+                        continue             # (5 Dec: a retimed clip of a compilation part is rounded: not checked)
                     sp = clip_span(ci, raw_fps)
                     if sp is not None:
                         out.append((ci.get("id"), sp[0]))
@@ -512,7 +517,7 @@ def _a1_plays_raw(xml: Path) -> bool:
     return False
 
 
-def _speed_step(xml: Path, raw_fps: Fraction | None = None) -> int:
+def _speed_step(xml: Path, raw_fps: Fraction | None = None, plain_only: bool = False) -> int:
     """The step every shift must be a multiple of: the numerators of the clips' speeds (1.25 -> 5). 5 Dec (Batman,
     a compilation part: "the shift 23310.787 is not whole on its scale" -- the whole movie stayed): with ``raw_fps``
     also the clip's own scale -- a clip counted at 60 fps of a 23.976 fps movie moves 1001/400 of a step per movie
@@ -521,6 +526,8 @@ def _speed_step(xml: Path, raw_fps: Fraction | None = None) -> int:
     root = ET.parse(str(xml)).getroot()
     step = 1
     for ci in _clips(root):
+        if plain_only and abs(float(_clip_speed(ci)) - 1.0) > 1e-9:
+            continue                                 # (5 Dec: a retimed clip is rounded, see shift_xml)
         s = speed_step(_clip_speed(ci))
         step = step * s // math.gcd(step, s)
         if raw_fps:
@@ -560,8 +567,8 @@ def keep_run(run_dir: str | os.PathLike, sources: list[str | os.PathLike] | None
         spans = []
         for x in xmls:
             spans += spans_of(x, raw_fps)
-        step = _speed_step(final, raw_fps)            # (the planning copies are rounded: shift_xml exact=False)
         exact_cut = os.environ.get(EXACT_ENV, "").strip() not in ("", "0")
+        step = _speed_step(final, raw_fps, plain_only=exact_cut)   # (planning copies are rounded: exact=False)
         groups, why = plan_groups(m, spans, step, margin_s, share, exact_cut)
         if groups is None:
             return _off(why)

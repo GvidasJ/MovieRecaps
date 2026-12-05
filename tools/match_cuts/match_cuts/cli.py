@@ -395,6 +395,9 @@ def config_from_args(args: argparse.Namespace, competitor: str | None = None, ra
     import os
     if os.environ.get("MATCH_CUTS_COMPETITOR_SPEED", "").strip() not in ("", "0"):
         cfg.keep_speed = False
+        # ... and the competitor's own pictures where it cut away or froze (F&F: its Vin Diesel freeze was replaced
+        # by the RAW picture of the sound playing there -- "B-roll follows the audio")
+        cfg.premiere_follow_audio = False
     cfg.premiere_speed = float(getattr(args, "speed", 100.0) or 100.0) / 100.0
     cfg.sequence_fps = str(getattr(args, "sequence_fps", "raw") or "raw")
     cfg.premiere_mirror = bool(getattr(args, "mirror", False))

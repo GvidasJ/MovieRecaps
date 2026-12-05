@@ -358,3 +358,18 @@ def test_texts_at_the_same_time_go_on_different_tracks():
     from mr_app.core import compilation_text as T
     tr = T.tracks_for([(0, 10, Path("a")), (5, 20, Path("b")), (12, 30, Path("c"))])
     assert [[x[2].name for x in t] for t in tr] == [["a", "c"], ["b"]]
+
+
+def test_a_clip_given_its_own_file_hands_the_media_description_on():
+    root = ET.fromstring("""<xmeml><sequence><media><video><track>
+<clipitem id="a"><file id="f"><name>m.mp4</name><pathurl>file://localhost/m.mp4</pathurl></file></clipitem>
+<clipitem id="b"><file id="f"/></clipitem></track></video></media></sequence></xmeml>""")
+    a, b = root.findall(".//clipitem")
+    CP._drop_file(root, a, a.find("file"))
+    assert a.find("file") is None
+    assert b.find("file").findtext("pathurl") == "file://localhost/m.mp4"          # (before: b lost its media)
+
+
+def test_a_part_keeps_its_freezes_and_cutaways():
+    assert "--audio-lines" in CP.ONE_TO_ONE_ARGS                 # join_takes: a freeze is not "played on"
+    assert CP.ONE_TO_ONE_ENV["MATCH_CUTS_COMPETITOR_SPEED"] == "1"

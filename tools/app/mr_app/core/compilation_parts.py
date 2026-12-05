@@ -81,7 +81,8 @@ def make_part_projects(folder: Path, lay: C.Layout, short: Path) -> list[C.Part]
 # 5 Dec: a compilation is 1:1 -- the edit's own "nicer" rules are off for its parts: no mini cuts joined into the
 # clip before (Batman: 12 fast cuts became 3 clips), no pause cut out, the competitor's framing on every clip (no
 # "keep the previous framing" under 250 px), its mirror kept, a moment it plays twice kept twice
-ONE_TO_ONE_ARGS = ["--min-clip", "0", "--keep-silence", "--min-move", "0", "--mirror", "--allow-repeats"]
+ONE_TO_ONE_ARGS = ["--min-clip", "0", "--keep-silence", "--min-move", "0", "--mirror", "--allow-repeats",
+                   "--audio-lines"]   # (--audio-lines: a freeze stays a freeze -- not "played on" as the take)
 # 5 Dec: only the scene's piece of the movie stays in the part (Batman kept the whole 1.6 GB movie: "the shift
 # 23310.787 is not whole on its scale"): the scene +- KEEP_MARGIN_S, cut on its exact frame when no keyframe fits
 KEEP_MARGIN_S = 20.0
@@ -369,6 +370,221 @@ def refit_framing(xml: Path, short: Path, lay: C.Layout) -> dict:
     return {"clips": len(rows), "changed": changed, "rows": rows}
 
 
+def _clip_facts(c: ET.Element, files: dict) -> dict | None:
+    """A V1 clip's media file, rate, speed, start / end / in, Scale and Position (None: a still or no media)."""
+    from . import share_zip
+    f = c.find("file")
+    full = files.get(f.get("id")) if f is not None else None
+    if full is None:
+        return None
+    src = share_zip._path_of_url(full.findtext("pathurl") or "")                # noqa: SLF001
+    if src is None or not Path(src).is_file() or Path(src).suffix.lower() in (".png", ".jpg", ".jpeg"):
+        return None
+    r = c.find("rate")
+    rate = float(r.findtext("timebase") or SEQ_FPS) if r is not None else SEQ_FPS
+    if r is not None and (r.findtext("ntsc") or "").upper() == "TRUE":
+        rate = rate * 1000 / 1001
+    speed, s, hz, vt = 1.0, 100.0, 0.0, 0.0
+    for e in c.iter("effect"):
+        for pp in e.findall("parameter"):
+            pid = pp.findtext("parameterid")
+            try:
+                if e.findtext("effectid") == "timeremap" and pid == "speed":
+                    speed = float(pp.findtext("value")) / 100.0
+                elif e.findtext("effectid") == "basic" and pid == "scale":
+                    s = float(pp.findtext("value"))
+                elif e.findtext("effectid") == "basic" and pid == "center":
+                    hz = float(pp.findtext("value/horiz") or 0)
+                    vt = float(pp.findtext("value/vert") or 0)
+            except (TypeError, ValueError):
+                pass
+    try:
+        st, en, cin = int(c.findtext("start")), int(c.findtext("end")), int(c.findtext("in"))
+    except (TypeError, ValueError):
+        return None
+    return {"src": Path(src), "rate": rate, "speed": speed, "start": st, "end": en, "in": cin, "scale": s,
+            "hz": hz, "vt": vt}
+
+
+def _frames_from(src: Path, first: int, fps: float, size: tuple[int, int] | None = None, pix: str = "yuv420p"):
+    """The file's frames from frame ``first`` on (by their own number), one by one (bytes)."""
+    p = C.probe(src)
+    w, h = size or (p["width"], p["height"])
+    vs, _a = C.stream_starts(src)
+    vf = ["-vf", f"scale={w}:{h}:flags=area"] if size else []
+    proc = subprocess.Popen(["ffmpeg", "-v", "error", "-ss", f"{max(0.0, vs + (first - 0.25) / fps):.6f}", "-i",
+                             str(src), *vf, "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", pix, "-"],
+                            stdout=subprocess.PIPE)
+    n = w * h * 3 // 2 if pix == "yuv420p" else w * h
+    try:
+        while True:
+            b = proc.stdout.read(n)
+            if len(b) < n:
+                return
+            yield b
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def bake_retimed(folder: Path, xml: Path) -> int:
+    """5 Dec: Premiere's build places every clip at 100 % (its scripting has no speed): a clip the competitor slowed
+    down or sped up (Batman: one at 50 %, one at 98.7 %) showed the wrong frames -- past the piece's end: black. For a
+    compilation every such clip's frames are written into a clip of their own (60 fps, the very source frame each
+    sequence frame shows: frame = floor(source time x the file's rate)), placed at 100 %. Returns how many."""
+    root = ET.parse(xml).getroot()
+    seq = root.find(".//sequence")
+    tracks = seq.findall("media/video/track")
+    files = {f.get("id"): f for f in root.iter("file") if len(f)}
+    out_dir = Path(folder) / "edit" / "extras" / "media" / "speed"
+    made = 0
+    for c in (tracks[0].findall("clipitem") if tracks else []):
+        fc = _clip_facts(c, files)
+        if fc is None or abs(fc["speed"] - 1.0) < 1e-6 or fc["speed"] <= 0:
+            continue
+        pr = C.probe(fc["src"])
+        sf, w, h = pr["fps"], pr["width"], pr["height"]
+        n = fc["end"] - fc["start"]
+        want = [int(np.floor((fc["in"] * fc["speed"] + j * fc["speed"]) / fc["rate"] * sf + 1e-6)) for j in range(n)]
+        out_dir.mkdir(parents=True, exist_ok=True)
+        dst = out_dir / f"{c.get('id')}.mp4"
+        enc = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{w}x{h}",
+                                "-r", str(SEQ_FPS), "-i", "-", "-c:v", "libx264", "-crf", "12", "-preset", "medium",
+                                "-pix_fmt", "yuv420p", "-video_track_timescale", "60000", str(dst)],
+                               stdin=subprocess.PIPE)
+        cur, buf = want[0] - 1, None
+        it = _frames_from(fc["src"], want[0], sf)
+        try:
+            for k in want:
+                while cur < k:
+                    buf = next(it)
+                    cur += 1
+                enc.stdin.write(buf)
+        except StopIteration:
+            pass
+        finally:
+            it.close()
+            enc.stdin.close()
+            enc.wait()
+        if not dst.is_file():
+            continue
+        from urllib.parse import quote
+        for e in list(c.findall("filter")):
+            if (e.findtext("effect/effectid") or "") == "timeremap":
+                c.remove(e)
+        idx = _drop_file(root, c, c.find("file"))
+        nf = ET.Element("file", id=f"file-speed-{c.get('id')}")
+        ET.SubElement(nf, "name").text = dst.name
+        ET.SubElement(nf, "pathurl").text = "file://localhost/" + quote(str(dst).replace("\\", "/"), safe="/")
+        r2 = ET.SubElement(nf, "rate")
+        ET.SubElement(r2, "timebase").text = str(SEQ_FPS)
+        ET.SubElement(r2, "ntsc").text = "FALSE"
+        ET.SubElement(nf, "duration").text = str(n)
+        sc = ET.SubElement(ET.SubElement(ET.SubElement(nf, "media"), "video"), "samplecharacteristics")
+        ET.SubElement(sc, "width").text = str(w)
+        ET.SubElement(sc, "height").text = str(h)
+        c.insert(idx, nf)
+        c.find("in").text, c.find("out").text = "0", str(n)
+        if c.find("rate") is not None:
+            c.find("rate").find("timebase").text = str(SEQ_FPS)
+            c.find("rate").find("ntsc").text = "FALSE"
+        if c.find("name") is not None:
+            c.find("name").text = dst.name
+        made += 1
+    if made:
+        tmp = xml.with_suffix(".bake.tmp")
+        tmp.write_text('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n' + ET.tostring(root, encoding="unicode"),
+                       encoding="utf-8")
+        tmp.replace(xml)
+    return made
+
+
+TIMING_SPAN = 8               # a clip's in point is tried this many frames earlier / later
+TIMING_GAIN = 0.01            # ... and moved when its pictures then match the Short this much better
+
+
+def refit_timing(xml: Path, short: Path, lay: C.Layout) -> dict:
+    """5 Dec (the checker, run 2: Batman's and F&F's clips 3-6 frames early): each V1 clip's in point tried
+    +-TIMING_SPAN frames; the one whose pictures (3 frames of the clip, at its framing, the band's upper part) match
+    the Short best is kept. {"clips", "moved", "rows"}."""
+    import cv2
+    from . import compilation_text as T
+    root = ET.parse(xml).getroot()
+    seq = root.find(".//sequence")
+    tracks = seq.findall("media/video/track")
+    files = {f.get("id"): f for f in root.iter("file") if len(f)}
+    sy = SEQ_H / lay.height
+    top, bottom = int(round(lay.box[1] * sy)), int(round(lay.box[3] * sy))
+    r0, r1 = (top + 4) // 2, (top + int((bottom - top) * 0.55)) // 2
+
+    def z(a, b):
+        a = a - a.mean()
+        b = b - b.mean()
+        d = np.sqrt((a * a).sum() * (b * b).sum())
+        return float((a * b).sum() / d) if d > 0 else 0.0
+
+    rows, moved = [], 0
+    for c in (tracks[0].findall("clipitem") if tracks else []):
+        fc = _clip_facts(c, files)
+        if fc is None or fc["speed"] <= 0 or fc["end"] - fc["start"] < 3:
+            continue
+        v = fc["speed"]
+        pr = C.probe(fc["src"])
+        sf, w, h = pr["fps"], pr["width"], pr["height"]
+        g = 0.5 * fc["scale"] / 100.0
+        sw, sh = max(2, int(round(w * g)) // 2 * 2), max(2, int(round(h * g)) // 2 * 2)
+        pos = (SEQ_W / 2 + fc["hz"] * w, SEQ_H / 2 + fc["vt"] * h)
+        M = np.float32([[sw / w * w / sw, 0, 0.5 * pos[0] - sw / 2], [0, 1, 0.5 * pos[1] - sh / 2]])
+        st, en = fc["start"], fc["end"]
+        samples = sorted({min(en - 1, st + 2), (st + en) // 2, max(st, en - 3)})
+        scores = np.zeros(2 * TIMING_SPAN + 1)
+        ok = True
+        for t in samples:
+            try:
+                comp = T.to_canvas(C.frame_rgb(short, int(t / SEQ_FPS * lay.fps), lay.fps)).astype(np.float32)
+            except Exception:  # noqa: BLE001
+                ok = False
+                break
+            comp = cv2.resize(comp.mean(2), (SEQ_W // 2, SEQ_H // 2), interpolation=cv2.INTER_AREA)[r0:r1]
+            ticks = [(fc["in"] + (t - st)) * v + d for d in range(-TIMING_SPAN, TIMING_SPAN + 1)]
+            idx = [int(np.floor(max(0, k) / fc["rate"] * sf + 1e-6)) for k in ticks]
+            first = idx[0]
+            frames, cur = {}, first - 1
+            for b in _frames_from(fc["src"], first, sf, (sw, sh), "gray"):
+                cur += 1
+                frames[cur] = np.frombuffer(b, np.uint8).reshape(sh, sw).astype(np.float32)
+                if cur >= idx[-1]:
+                    break
+            for k, fi in enumerate(idx):
+                fr = frames.get(fi)
+                if fr is None:
+                    scores[k] -= 1.0
+                    continue
+                placed = cv2.warpAffine(fr, M, (SEQ_W // 2, SEQ_H // 2))
+                scores[k] += z(comp, placed[r0:r1])
+        if not ok:
+            continue
+        scores /= len(samples)
+        best = int(np.argmax(scores))
+        d = best - TIMING_SPAN
+        row = {"clip": c.get("id"), "now": round(float(scores[TIMING_SPAN]), 4), "best": round(float(scores[best]), 4),
+               "by": d}
+        rows.append(row)
+        di = int(round(d / v))                       # (a retimed clip's in point counts on its own scale)
+        if di and scores[best] - scores[TIMING_SPAN] >= TIMING_GAIN and fc["in"] + di >= 0:
+            c.find("in").text = str(fc["in"] + di)
+            if c.find("out") is not None:
+                c.find("out").text = str(int(c.findtext("out")) + di)
+            moved += 1
+            row["moved"] = True
+    if moved:
+        tmp = xml.with_suffix(".timing.tmp")
+        tmp.write_text('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n' + ET.tostring(root, encoding="unicode"),
+                       encoding="utf-8")
+        tmp.replace(xml)
+    return {"clips": len(rows), "moved": moved, "rows": rows}
+
+
 def still_clip(cid: str, png: Path, start: int, end: int, center_px: tuple[float, float] | None = None,
                size: tuple[int, int] | None = None) -> ET.Element:
     """A PNG on the timeline (FCP7 clipitem), shown frames start..end, at its own size (scale 100) with its centre at
@@ -567,6 +783,16 @@ def finish(folder: Path, zip_it: bool = True, build: bool = True) -> dict:
         (folder / "edit" / "extras" / "framing_refit.json").write_text(json.dumps(rf, indent=1), encoding="utf-8")
     except Exception as e:  # noqa: BLE001
         rep["framing"] = {"error": f"{type(e).__name__}: {e}"}
+    try:
+        rt = refit_timing(xml, short, lay)
+        rep["timing"] = {k: rt[k] for k in ("clips", "moved")}
+        (folder / "edit" / "extras" / "timing_refit.json").write_text(json.dumps(rt, indent=1), encoding="utf-8")
+    except Exception as e:  # noqa: BLE001
+        rep["timing"] = {"error": f"{type(e).__name__}: {e}"}
+    try:
+        rep["speed_baked"] = bake_retimed(folder, xml)
+    except Exception as e:  # noqa: BLE001
+        rep["speed_baked"] = f"{type(e).__name__}: {e}"
     rep["freezes"] = getattr(join, "freezes", 0)
     rep["missing"] = [f"part {p.index} ({p.title})" for p in lay.parts if not joinable(p)]
     C.save_state(folder, lay, rest)
@@ -739,6 +965,21 @@ def topaz_here(part: C.Part, cancel=None, say=None) -> str:
     return part_state(part)
 
 
+def _drop_file(root: ET.Element, c: ET.Element, f: ET.Element) -> int:
+    """Take a clip's <file> away. 5 Dec: when it is the one holding the media's whole description (the others only
+    name its id), that description goes to the next clip that names it first -- else those clips lose their media.
+    Returns the element's place in the clip."""
+    idx = list(c).index(f)
+    if len(f):
+        for other in root.iter("file"):
+            if other is not f and other.get("id") == f.get("id") and not len(other):
+                for ch in list(f):
+                    other.append(copy.deepcopy(ch))
+                break
+    c.remove(f)
+    return idx
+
+
 def _freeze_stills(folder: Path, root: ET.Element, prefix: str) -> int:
     """5 Dec (Batman S19: "RETIME S19: freeze ... redo the freeze by hand"): every V1 clip under a RETIME freeze
     marker becomes a still of its frame (a PNG of the very frame of the file it plays, at that file's size: its
@@ -786,14 +1027,14 @@ def _freeze_stills(folder: Path, root: ET.Element, prefix: str) -> int:
         for e in list(c.findall("filter")):           # the retime goes (a still has no speed)
             if (e.findtext("effect/effectid") or "") == "timeremap":
                 c.remove(e)
-        c.remove(f)
+        at = _drop_file(root, c, f)
         nf = ET.Element("file", id=f"file-freeze-{prefix}{c.get('id') or made}")
         ET.SubElement(nf, "name").text = png.name
         ET.SubElement(nf, "pathurl").text = "file://localhost/" + quote(str(png).replace("\\", "/"), safe="/")
         sc = ET.SubElement(ET.SubElement(ET.SubElement(nf, "media"), "video"), "samplecharacteristics")
         ET.SubElement(sc, "width").text = str(w)
         ET.SubElement(sc, "height").text = str(h)
-        c.insert(1, nf)
+        c.insert(at, nf)
         c.find("in").text = "0"
         c.find("out").text = str(en - st)
         for tag in ("duration",):
