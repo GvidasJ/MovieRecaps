@@ -390,6 +390,11 @@ def config_from_args(args: argparse.Namespace, competitor: str | None = None, ra
     cfg.premiere_min_move = float(getattr(args, "min_move", 250.0))
     cfg.keep_silence = bool(getattr(args, "keep_silence", False))
     cfg.keep_speed = True                   # every run: the edit is made at 100 % (--keep-speed: the old switch)
+    # 5 Dec: a Compilation's part is 1:1 -- every clip at the competitor's own speed, on its own frames (at 100 % the
+    # Batman part ran 5.18 s instead of 5.33 s and its clips came 3-5 frames early). The app sets this for those only.
+    import os
+    if os.environ.get("MATCH_CUTS_COMPETITOR_SPEED", "").strip() not in ("", "0"):
+        cfg.keep_speed = False
     cfg.premiere_speed = float(getattr(args, "speed", 100.0) or 100.0) / 100.0
     cfg.sequence_fps = str(getattr(args, "sequence_fps", "raw") or "raw")
     cfg.premiere_mirror = bool(getattr(args, "mirror", False))

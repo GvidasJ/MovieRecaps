@@ -87,7 +87,7 @@ ONE_TO_ONE_ARGS = ["--min-clip", "0", "--keep-silence", "--min-move", "0", "--mi
 KEEP_MARGIN_S = 20.0
 ONE_TO_ONE_ENV = {"MATCH_CUTS_KEEP_PIECE": "1", "MATCH_CUTS_NO_KEEP_PIECE": "", "MATCH_CUTS_KEEP_EXACT_CUT": "1",
                   "MATCH_CUTS_KEEP_MARGIN_S": f"{KEEP_MARGIN_S:g}", "MATCH_CUTS_KEEP_MIN_RAW_S": "60",
-                  "MATCH_CUTS_KEEP_SHARE": "0.9"}
+                  "MATCH_CUTS_KEEP_SHARE": "0.9", "MATCH_CUTS_COMPETITOR_SPEED": "1"}
 TOPAZ_DIR = "topaz"           # 5 Dec: the compilation's own Enhance folder (nobody else's worker looks in it)
 
 
@@ -261,6 +261,112 @@ def join(folder: Path, lay: C.Layout, extra_video: list[list[ET.Element]] | None
     tmp.replace(out)
     join.freezes = freezes                           # (finish reports it)
     return out
+
+
+REFIT_MIN_ECC = 0.90          # a clip's framing is changed only when its frame then matches the Short's this well
+
+
+def _media_frame(src: Path, t: float) -> np.ndarray | None:
+    p = C.probe(src)
+    vs, _a = C.stream_starts(src)
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{max(0.0, vs + t):.6f}", "-i", str(src), "-frames:v", "1",
+                          "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True, timeout=300).stdout
+    n = p["width"] * p["height"]
+    return np.frombuffer(raw, np.uint8)[:n].reshape(p["height"], p["width"]) if len(raw) >= n else None
+
+
+def refit_framing(xml: Path, short: Path, lay: C.Layout) -> dict:
+    """5 Dec (the checker, run 1: every clip 2-3 % too big and 18 px aside -- the part's edit fills its frame's hole
+    and centres the person speaking): each V1 clip's Scale / Position measured again against the Short itself -- the
+    clip's own middle frame (its media at its in point) aligned onto the Short's frame at that moment (OpenCV ECC,
+    the band's upper part: no captions), and written back when the two then match (REFIT_MIN_ECC). Returns
+    {"clips", "changed", "rows"}."""
+    import cv2
+    from . import compilation_text as T
+    from . import share_zip
+    root = ET.parse(xml).getroot()
+    seq = root.find(".//sequence")
+    tracks = seq.findall("media/video/track")
+    files = {f.get("id"): f for f in root.iter("file") if len(f)}
+    sy = SEQ_H / lay.height
+    top, bottom = int(round(lay.box[1] * sy)), int(round(lay.box[3] * sy))
+    t0, t1 = top + 4, top + int((bottom - top) * 0.55)
+    rows, changed = [], 0
+    for c in (tracks[0].findall("clipitem") if tracks else []):
+        f = c.find("file")
+        full = files.get(f.get("id")) if f is not None else None
+        if full is None:
+            continue
+        src = share_zip._path_of_url(full.findtext("pathurl") or "")            # noqa: SLF001
+        if src is None or not Path(src).is_file() or Path(src).suffix.lower() in (".png", ".jpg"):
+            continue
+        eff = next((e for e in c.iter("effect") if e.findtext("effectid") == "basic"), None)
+        if eff is None or any((e.findtext("name") or "").lower().find("flip") >= 0 for e in c.iter("effect")):
+            continue
+        par = {pp.findtext("parameterid"): pp for pp in eff.findall("parameter")}
+        if "scale" not in par or "center" not in par:
+            continue
+        try:
+            st, en, cin = int(c.findtext("start")), int(c.findtext("end")), int(c.findtext("in"))
+            s = float(par["scale"].findtext("value"))
+            hz = float(par["center"].findtext("value/horiz") or 0)
+            vt = float(par["center"].findtext("value/vert") or 0)
+        except (TypeError, ValueError):
+            continue
+        r = c.find("rate")
+        rate = float(r.findtext("timebase") or SEQ_FPS) if r is not None else SEQ_FPS
+        if r is not None and (r.findtext("ntsc") or "").upper() == "TRUE":
+            rate = rate * 1000 / 1001
+        speed = 1.0
+        for e in c.iter("effect"):
+            if e.findtext("effectid") == "timeremap":
+                for pp in e.findall("parameter"):
+                    if pp.findtext("parameterid") == "speed":
+                        try:
+                            speed = float(pp.findtext("value")) / 100.0
+                        except (TypeError, ValueError):
+                            pass
+        mid = (st + en) // 2
+        try:
+            m = _media_frame(Path(src), (cin + (mid - st) * speed) / rate)
+            comp = T.to_canvas(C.frame_rgb(short, int(mid / SEQ_FPS * lay.fps), lay.fps)).astype(np.float32).mean(2)
+        except Exception:  # noqa: BLE001
+            continue
+        if m is None:
+            continue
+        h, w = m.shape
+        g = 0.5 * s / 100.0
+        mm = cv2.resize(m, (max(8, int(round(w * g))), max(8, int(round(h * g)))), interpolation=cv2.INTER_AREA)
+        tpl = cv2.resize(comp[t0:t1], (SEQ_W // 2, (t1 - t0) // 2), interpolation=cv2.INTER_AREA)
+        pos = (SEQ_W / 2 + hz * w, SEQ_H / 2 + vt * h)
+        warp = np.array([[1, 0, g * w / 2 - 0.5 * pos[0]], [0, 1, g * h / 2 + 0.5 * (t0 - pos[1])]], np.float32)
+        try:
+            cc, warp = cv2.findTransformECC(tpl, mm.astype(np.float32), warp, cv2.MOTION_AFFINE,
+                                            (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 200, 1e-6), None, 5)
+        except cv2.error:
+            rows.append({"clip": c.get("id"), "ecc": None})
+            continue
+        a = float(warp[0, 0] + warp[1, 1]) / 2
+        tx, ty = float(warp[0, 2]), float(warp[1, 2])
+        k = a / (2 * g)                                  # media px per sequence px
+        # x_media = k * (x_seq - (0, t0)) + (tx, ty) / g  ->  the media centre's place in the sequence
+        px = (w / 2 - tx / g) / k
+        py = (h / 2 - ty / g) / k + t0
+        s_new = s / a
+        row = {"clip": c.get("id"), "ecc": round(float(cc), 4), "scale": [round(s, 3), round(s_new, 3)],
+               "pos": [[round(pos[0], 1), round(pos[1], 1)], [round(px, 1), round(py, 1)]]}
+        rows.append(row)
+        if cc >= REFIT_MIN_ECC and 0.8 < a < 1.25:
+            par["scale"].find("value").text = f"{s_new:.4f}"
+            par["center"].find("value/horiz").text = f"{(px - SEQ_W / 2) / w:.7f}"
+            par["center"].find("value/vert").text = f"{(py - SEQ_H / 2) / h:.7f}"
+            changed += 1
+            row["changed"] = True
+    tmp = xml.with_suffix(".refit.tmp")
+    tmp.write_text('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n' + ET.tostring(root, encoding="unicode"),
+                   encoding="utf-8")
+    tmp.replace(xml)
+    return {"clips": len(rows), "changed": changed, "rows": rows}
 
 
 def still_clip(cid: str, png: Path, start: int, end: int, center_px: tuple[float, float] | None = None,
@@ -454,6 +560,13 @@ def finish(folder: Path, zip_it: bool = True, build: bool = True) -> dict:
         rep["captions_from"] = f"cut out of the Short: {len(texts)} texts"
     xml = join(folder, lay, tracks, title=lay.headline or folder.name)
     rep["xml"] = str(xml)
+    try:
+        rf = refit_framing(xml, short, lay)
+        rep["framing"] = {k: rf[k] for k in ("clips", "changed")}
+        (folder / "edit" / "extras").mkdir(parents=True, exist_ok=True)
+        (folder / "edit" / "extras" / "framing_refit.json").write_text(json.dumps(rf, indent=1), encoding="utf-8")
+    except Exception as e:  # noqa: BLE001
+        rep["framing"] = {"error": f"{type(e).__name__}: {e}"}
     rep["freezes"] = getattr(join, "freezes", 0)
     rep["missing"] = [f"part {p.index} ({p.title})" for p in lay.parts if not joinable(p)]
     C.save_state(folder, lay, rest)
