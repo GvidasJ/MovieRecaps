@@ -53,6 +53,9 @@ PIECE_NAME = "raw.mov"
 SOUND_RATE = 48000
 RAW_IDS = ("file-raw", "file-raw-sound")
 POINTS = 3
+EXACT_ENV = "MATCH_CUTS_KEEP_EXACT_CUT"     # 5 Dec: "1" -- a piece no keyframe fits is cut on its frame, encoded again
+ENCODED_MIN_SSIM = 0.95                     # such a piece's frame and the movie's: this alike (H.264 again, CRF 12)
+ENCODE_CRF = "12"
 
 
 @dataclass
@@ -63,6 +66,7 @@ class Group:
     pts0: int
     dts_end: int | None
     offset: int = 0
+    encode: bool = False        # 5 Dec: cut on its exact first frame and encoded again (no keyframe fits the shift)
 
     @property
     def frames(self) -> int:
@@ -109,9 +113,11 @@ def spans_of(xml: Path, raw_fps: Fraction) -> list[tuple[int, int]]:
 
 
 def plan_groups(m: Any, spans: list[tuple[int, int]], step: int = 1, margin_s: float = KEEP_MARGIN_S,
-                share: float = KEEP_MAX_SHARE) -> tuple[list[Group] | None, str]:
+                share: float = KEEP_MAX_SHARE, exact_cut: bool = False) -> tuple[list[Group] | None, str]:
     """The pieces for the clips' ``spans`` (movie frames), or (None, why not). ``step``: every group's shift
-    (k0 - offset) a multiple of it (a sped-up clip's <in> moves by whole steps); ``m``: excerpt.Movie."""
+    (k0 - offset) a multiple of it (a sped-up clip's <in> moves by whole steps); ``m``: excerpt.Movie.
+    ``exact_cut`` (5 Dec, compilation parts): when no keyframe fits the step, a group starts on the frame that does
+    and ends where it wants to (``Group.encode``: that piece is encoded again, not copied); then every group is."""
     if not spans:
         return None, "the edit plays no RAW frame"
     f = float(m.rate)
@@ -132,8 +138,20 @@ def plan_groups(m: Any, spans: list[tuple[int, int]], step: int = 1, margin_s: f
             starts = [k for k in keys if k[0] <= want0 and (k[0] - offset) % step == 0]
             if not starts:
                 starts = [k for k in keys if k[0] <= a and (k[0] - offset) % step == 0]
+            if exact_cut and starts and max(starts)[0] < want0 - margin:
+                starts = []                    # 5 Dec: the only keyframe that fits is far back (a piece of an hour
+                #                                for a scene of seconds): this piece is cut on its exact frame instead
+            if not starts and exact_cut:
+                f0 = want0 - ((want0 - offset) % step)
+                if f0 < 0:
+                    f0 += step
+                if f0 > a:
+                    return None, f"no frame to start a piece from at frame {want0} (step {step})"
+                groups.append(Group(int(f0), int(want1), 0, None, offset, True))
+                offset += int(want1) - int(f0)
+                continue
             if not starts:
-                return None, f"no keyframe to start a piece from at frame {want0}"
+                return None, f"no keyframe to start a piece from at frame {want0} (step {step})"
             k0, pts0, _d = max(starts)
             ends = [k for k in keys if k[0] >= want1]
             k1, dts_end = (ends[0][0], ends[0][2]) if ends else (m.frames, None)
@@ -148,6 +166,9 @@ def plan_groups(m: Any, spans: list[tuple[int, int]], step: int = 1, margin_s: f
                 break
         if not merged:
             break
+    if any(g.encode for g in groups) and not all(g.encode for g in groups):
+        for g in groups:                       # one piece, one way of making it (the parts are joined by stream copy)
+            g.encode = True
     total = sum(g.frames for g in groups)
     if total > share * m.frames:
         return None, (f"the pieces would be {100 * total / max(1, m.frames):.0f} % of the RAW (more than "
@@ -181,6 +202,10 @@ def cut(m: Any, groups: list[Group], dst: Path, sound: bool) -> dict:
     try:
         for i, g in enumerate(groups):
             part = dst.with_name(f"{dst.stem}.g{i}.part.mov")
+            if g.encode:
+                parts.append(part)
+                cut_exact(m, g.k0, g.k1, part, sound)
+                continue
             plan = Plan(g.k0, g.k1, g.pts0, g.dts_end, [])
             if sound:
                 cut_piece(m, plan, part)
@@ -208,7 +233,91 @@ def cut(m: Any, groups: list[Group], dst: Path, sound: bool) -> dict:
     return {"seconds": round(time.perf_counter() - t0, 2), "bytes": int(dst.stat().st_size)}
 
 
-def check_frames(piece: Path, m: Any, groups: list[Group], points: int = POINTS) -> dict:
+def cut_exact(m: Any, k0: int, k1: int, dst: Path, sound: bool) -> dict:
+    """5 Dec: ``dst`` (.mov) = the movie's frames k0 .. k1-1 exactly, encoded again (H.264 CRF 12, every frame
+    found by its own time: decoded from the keyframe before k0), and (``sound``) its sound as 16-bit PCM from the same
+    frame on (decoded from the movie's start and cut by counting samples, as excerpt.cut_piece). For a piece whose
+    first frame no keyframe can be (``plan_groups(exact_cut=True)``). Raises on failure."""
+    import av
+    fps = Fraction(m.rate)
+    tb = Fraction(m.tb)
+    dst = Path(dst)
+    vtmp = dst.with_name(dst.stem + ".video.part.mov")
+    keys = sorted(m.keyframes)
+    kf = max((k for k in keys if k[0] <= k0), default=keys[0] if keys else (0, m.first_pts, 0))
+    w, h = int(m.width), int(m.height)
+    cmd = [ffmpeg_bin(), "-hide_banner", "-v", "error", "-nostdin", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p",
+           "-s", f"{w}x{h}", "-r", f"{fps.numerator}/{fps.denominator}", "-i", "-", "-an",
+           "-c:v", "libx264", "-crf", ENCODE_CRF, "-preset", "medium", "-pix_fmt", "yuv420p",
+           *(["-vf", f"setsar={m.sar}"] if str(m.sar) not in ("", "1", "1:1", "1/1") else []),
+           "-video_track_timescale", str(fps.numerator), "-map_metadata", "-1", "-fflags", "+bitexact", str(vtmp)]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    want = k0
+    try:
+        with av.open(m.path) as inp:
+            vin = inp.streams.video[m.vindex]
+            vin.thread_type = "AUTO"
+            inp.seek(int(kf[1]), stream=vin, backward=True, any_frame=False)
+            for fr in inp.decode(vin):
+                if fr.pts is None:
+                    continue
+                idx = int(round(float((Fraction(int(fr.pts)) - int(m.first_pts)) * tb * fps)))
+                if idx < want:
+                    continue
+                if idx >= k1:
+                    break
+                if idx != want:
+                    raise RuntimeError(f"movie frame {want} was not decoded (the next one was {idx})")
+                proc.stdin.write(fr.to_ndarray(format="yuv420p").tobytes())
+                want += 1
+        if want != k1:
+            raise RuntimeError(f"the movie ended at frame {want}, the piece wants up to {k1}")
+    except BaseException:
+        proc.kill()
+        proc.wait()
+        vtmp.unlink(missing_ok=True)
+        raise
+    proc.stdin.close()
+    err = proc.stderr.read().decode("utf-8", "replace") if proc.stderr else ""
+    if proc.wait() != 0 or not vtmp.is_file():
+        vtmp.unlink(missing_ok=True)
+        raise RuntimeError(f"the piece could not be encoded: {err.strip()[-300:]}")
+    atmp = None
+    if sound and m.has_audio:
+        n = k1 - k0
+        s0 = int(round((k0 / float(fps) - m.a_start) * SOUND_RATE))
+        s1 = s0 + int(round(n / float(fps) * SOUND_RATE))
+        chain = [f"aresample={SOUND_RATE}", "asetpts=PTS-STARTPTS"]
+        if s0 < 0:
+            chain += [f"adelay=delays={-s0}S:all=1"]
+            s1 -= s0
+            s0 = 0
+        chain += [f"atrim=start_sample={s0}:end_sample={s1}", "asetpts=PTS-STARTPTS"]
+        atmp = dst.with_name(dst.stem + ".audio.part.wav")
+        r = subprocess.run([ffmpeg_bin(), "-hide_banner", "-v", "error", "-nostdin", "-y", "-i", m.path, "-map",
+                            "0:a:0", "-vn", "-sn", "-dn", "-af", ",".join(chain), "-c:a", "pcm_s16le", "-ar",
+                            str(SOUND_RATE), "-rf64", "auto", "-map_metadata", "-1", "-fflags", "+bitexact",
+                            str(atmp)], capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if r.returncode != 0 or not atmp.is_file():
+            vtmp.unlink(missing_ok=True)
+            atmp.unlink(missing_ok=True)
+            raise RuntimeError(f"the piece's sound could not be made: {(r.stderr or '').strip()[-300:]}")
+    tmp = dst.with_name(dst.stem + ".mux.part.mov")
+    cmd = [ffmpeg_bin(), "-hide_banner", "-v", "error", "-nostdin", "-y", "-i", str(vtmp)]
+    cmd += (["-i", str(atmp), "-map", "0:v:0", "-map", "1:a:0"] if atmp is not None else ["-map", "0:v:0"])
+    cmd += ["-c", "copy", "-map_metadata", "-1", "-fflags", "+bitexact", str(tmp)]
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    for p in (vtmp, atmp):
+        if p is not None:
+            p.unlink(missing_ok=True)
+    if r.returncode != 0 or not tmp.is_file():
+        tmp.unlink(missing_ok=True)
+        raise RuntimeError(f"the piece could not be written: {(r.stderr or '').strip()[-300:]}")
+    os.replace(tmp, dst)
+    return {"path": str(dst), "frames": k1 - k0, "bytes": int(dst.stat().st_size)}
+
+
+def check_frames(piece: Path, m: Any, groups: list[Group], points: int = POINTS, min_ssim: float | None = None) -> dict:
     """The piece's frame offset + j is the movie's frame k0 + j at the start, middle and end of every group (gray
     SSIM at <= 480 px above excerpt.CHECK_SSIM, and not closer to a neighbouring frame). {ok, rows, why}."""
     import cv2
@@ -236,7 +345,7 @@ def check_frames(piece: Path, m: Any, groups: list[Group], points: int = POINTS)
         nb = [ssim(A, cv2.resize(fo[x], size, interpolation=cv2.INTER_AREA)) for x in (k - 1, k + 1)
               if fo.get(x) is not None]
         rows.append({"piece": p, "movie": k, "ssim": round(s, 4), "neighbours": [round(x, 4) for x in nb]})
-        if s < CHECK_SSIM or any(x > s + 0.003 for x in nb):
+        if s < (min_ssim or CHECK_SSIM) or any(x > s + 0.003 for x in nb):
             bad.append(f"piece frame {p} is not the movie's frame {k} (SSIM {s:.3f})")
     return {"ok": not bad, "rows": rows, "why": "; ".join(bad)}
 
@@ -373,7 +482,7 @@ def check_clips(before: Path, after: Path, m: Any, piece: Path, groups: list[Gro
         size = (max(8, int(round(w * f))), max(8, int(round(h * f))))
         sv = ssim(cv2.resize(x, size, interpolation=cv2.INTER_AREA), cv2.resize(y, size, interpolation=cv2.INTER_AREA))
         rows.append({"clip": cid, "movie_frame": k, "piece_frame": j, "ssim": round(sv, 4)})
-        if k - j != g.shift or sv < CHECK_SSIM:
+        if k - j != g.shift or sv < (ENCODED_MIN_SSIM if g.encode else CHECK_SSIM):
             bad.append(f"{cid}: the piece's frame {j} is not the movie's frame {k} (SSIM {sv:.3f})")
     return {"ok": not bad, "rows": rows, "why": "; ".join(bad)}
 
@@ -403,14 +512,22 @@ def _a1_plays_raw(xml: Path) -> bool:
     return False
 
 
-def _speed_step(xml: Path) -> int:
-    """The step every shift must be a multiple of: the numerators of the clips' speeds (1.25 -> 5)."""
-    from .excerpt import _clip_speed, speed_step
+def _speed_step(xml: Path, raw_fps: Fraction | None = None) -> int:
+    """The step every shift must be a multiple of: the numerators of the clips' speeds (1.25 -> 5). 5 Dec (Batman,
+    a compilation part: "the shift 23310.787 is not whole on its scale" -- the whole movie stayed): with ``raw_fps``
+    also the clip's own scale -- a clip counted at 60 fps of a 23.976 fps movie moves 1001/400 of a step per movie
+    frame, so the shift must be a multiple of 400 (shift_xml: shift x rate / raw_fps / speed is whole)."""
+    from .excerpt import _clip_speed, _rate, speed_step
     root = ET.parse(str(xml)).getroot()
     step = 1
     for ci in _clips(root):
         s = speed_step(_clip_speed(ci))
         step = step * s // math.gcd(step, s)
+        if raw_fps:
+            rate = _rate(ci.find("rate")) or raw_fps
+            q = Fraction(rate) / Fraction(raw_fps) / Fraction(str(_clip_speed(ci)))
+            d = q.denominator
+            step = step * d // math.gcd(step, d)
     return step
 
 
@@ -443,8 +560,9 @@ def keep_run(run_dir: str | os.PathLike, sources: list[str | os.PathLike] | None
         spans = []
         for x in xmls:
             spans += spans_of(x, raw_fps)
-        step = max(_speed_step(x) for x in xmls)
-        groups, why = plan_groups(m, spans, step, margin_s, share)
+        step = _speed_step(final, raw_fps)            # (the planning copies are rounded: shift_xml exact=False)
+        exact_cut = os.environ.get(EXACT_ENV, "").strip() not in ("", "0")
+        groups, why = plan_groups(m, spans, step, margin_s, share, exact_cut)
         if groups is None:
             return _off(why)
         sound = _a1_plays_raw(final)
@@ -459,7 +577,7 @@ def keep_run(run_dir: str | os.PathLike, sources: list[str | os.PathLike] | None
         got = int(stereo._frames(str(work))[0])
         if got != n:
             raise RuntimeError(f"the piece has {got} frames, not {n}")
-        chk = check_frames(work, m, groups)
+        chk = check_frames(work, m, groups, min_ssim=ENCODED_MIN_SSIM if groups[0].encode else None)
         if not chk["ok"]:
             raise RuntimeError(chk["why"])
         wav = _media_of(final, "file-raw-sound")

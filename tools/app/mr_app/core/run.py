@@ -142,6 +142,7 @@ class JobRun:
             pass
         if self.resuming:
             self.cmd.append("--resume")
+        self.extra_env: dict[str, str] = {}               # 5 Dec: switches for this run only (a compilation part)
         self.proc: subprocess.Popen | None = None
         self.stopped = False
         self.paused = False
@@ -154,6 +155,7 @@ class JobRun:
     def start(self) -> None:
         self.out.mkdir(parents=True, exist_ok=True)
         env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1", PYTHONUNBUFFERED="1", **scene_env())
+        env.update(self.extra_env)
         self._fo = self._out_path.open("w", encoding="utf-8", errors="replace")
         self.t0 = time.time()
         self.proc = subprocess.Popen(self.cmd, cwd=str(paths.repo()), stdout=self._fo, stderr=subprocess.PIPE,
