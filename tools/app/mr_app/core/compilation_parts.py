@@ -461,7 +461,7 @@ def finish(folder: Path, zip_it: bool = True, build: bool = True) -> dict:
     if build:
         rep["premiere"] = ppro_build.ensure_project(folder, folder / "edit", force=True)
     if zip_it:
-        z = share_zip.make(folder, folder / "edit")
+        z = share_zip.make(folder, folder / "edit", any_drive=True)      # (5 Dec: a compilation's zip is its result)
         rep["zip"] = str(z) if z else None
         rep["zip_mb"] = round(z.stat().st_size / 1e6) if z else None
     return rep
@@ -476,9 +476,23 @@ RUN_LOCK = "compilation.lock"    # 5 Dec: one run per compilation, whoever start
 RUN_LOCK_STALE_S = 10 * 60       #   a lock whose run has not beaten for this long is taken over
 
 
-def new_folder(url: str, root: Path | None = None) -> Path:
+def compilations_root() -> Path:
+    """5 Dec: where a compilation is made -- "Save projects to" when that folder is on a disk of THIS computer (the
+    PC's D:/Shared/Projects: on the movies' drive, so every part's movie is a hard link, not a 1.6 GB copy, and its
+    zip may be made there -- day 17: no zip on C:), else this computer's projects folder."""
     from . import paths
-    root = Path(root) if root else paths.projects_root()
+    try:
+        from . import settings as S
+        r = S.save_root()
+        if S.on_this_computer(r) and Path(r).is_dir():
+            return Path(r)
+    except Exception:  # noqa: BLE001
+        pass
+    return paths.projects_root()
+
+
+def new_folder(url: str, root: Path | None = None) -> Path:
+    root = Path(root) if root else compilations_root()
     vid = re.sub(r"[^A-Za-z0-9_-]", "", url.rstrip("/").split("/")[-1].split("?")[0])[:20] or "short"
     folder = root / f"{time.strftime('%Y-%m-%d')}_Compilation {vid}"
     folder.mkdir(parents=True, exist_ok=True)

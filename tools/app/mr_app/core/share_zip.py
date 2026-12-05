@@ -639,7 +639,8 @@ _MAKING: set = set()
 _MAKING_LOCK = threading.Lock()
 
 
-def make(project: Path, run_dir: Path | None = None, leave_unplayed: bool = True) -> Path | None:
+def make(project: Path, run_dir: Path | None = None, leave_unplayed: bool = True,
+         any_drive: bool = False) -> Path | None:
     """The project's zip (written whole); None without a finished edit or without the space -- or while another
     thread makes the same one. 7 Nov: next to the folder (zip_path); the older one inside the folder then goes.
     Never raises."""
@@ -653,7 +654,7 @@ def make(project: Path, run_dir: Path | None = None, leave_unplayed: bool = True
     try:
         project = Path(project)
         run_dir = Path(run_dir) if run_dir else project / "edit"
-        if not (run_dir / "1_edit.xml").is_file() or not drive_ok(project):
+        if not (run_dir / "1_edit.xml").is_file() or not (any_drive or drive_ok(project)):
             return None
         if _project_data(project).get("compilation_part"):
             return None                                  # 4 Dec: a Compilation's part: the compilation is zipped

@@ -157,9 +157,13 @@ class CompilationPage(QWidget):
         """Every compilation folder comes back after a restart, with its parts and buttons (a folder still in line
         -- no compilation.json yet -- too)."""
         try:
-            root = paths.projects_root()
-            for f in sorted(p for p in root.glob("*_Compilation *") if p.is_dir()):
-                self._row(f).refresh()
+            roots = []
+            for r in (CP.compilations_root(), paths.projects_root()):
+                if r not in roots:
+                    roots.append(r)
+            for root in roots:
+                for f in sorted(p for p in root.glob("*_Compilation *") if p.is_dir()):
+                    self._row(f).refresh()
         except Exception:  # noqa: BLE001
             pass
 
