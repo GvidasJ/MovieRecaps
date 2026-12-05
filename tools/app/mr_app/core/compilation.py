@@ -103,7 +103,7 @@ def frame_rgb(path: Path, index: int, fps: float) -> np.ndarray:
     n = p["width"] * p["height"] * 3
     vs, _as = stream_starts(path)          # (frame n is shown at the picture's first time + n / fps)
     for back in range(8):                  # (past the file's last frame: the frame before it)
-        t = max(0.0, vs + (index - back + 0.5) / fps)
+        t = max(0.0, vs + (index - back - 0.25) / fps)   # (5 Dec: +0.5 gave the NEXT frame: -ss shows the first frame AT or after t)
         raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{t:.4f}", "-i", str(path), "-frames:v", "1",
                               "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, timeout=300).stdout
         if len(raw) >= n:
@@ -166,11 +166,61 @@ def ocr_text(img: np.ndarray) -> tuple[str, list]:
         return "", []
     items = sorted(zip([np.asarray(b) for b in boxes], txts), key=lambda t: (round(float(t[0][:, 1].min()) / 40),
                                                                            float(t[0][:, 0].min())))
-    return " ".join(str(t) for _b, t in items).strip(), [(b.tolist(), t) for b, t in items]
+    import unicodedata                       # (RapidOCR may give full-width "！" for "!")
+    items = [(b, unicodedata.normalize("NFKC", str(t))) for b, t in items]
+    return " ".join(t for _b, t in items).strip(), [(b.tolist(), t) for b, t in items]
 
 
 def norm_title(t: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", t.lower()).strip()
+
+
+TEXT_LEVEL = 128          # a pixel of the title under the picture: brighter than this (white letters on black)
+
+
+def title_mask(img: np.ndarray) -> np.ndarray:
+    """5 Dec: the title's letters as a small on/off picture (the area under the band, 1/8 size) -- two shots with the
+    same title have the same letters on the same pixels, whatever OCR reads."""
+    import cv2
+    g = img.max(2) if img.ndim == 3 else img
+    small = cv2.resize((g > TEXT_LEVEL).astype(np.uint8) * 255, (max(1, g.shape[1] // 8), max(1, g.shape[0] // 8)),
+                       interpolation=cv2.INTER_AREA)
+    return small > 64
+
+
+def same_title_mask(a: np.ndarray | None, b: np.ndarray | None) -> bool | None:
+    """True / False when both shots show a title (its letters' overlap), None when one of them shows none."""
+    if a is None or b is None or a.shape != b.shape or a.sum() < 4 or b.sum() < 4:
+        return None
+    inter, union = float((a & b).sum()), float((a | b).sum())
+    return inter / max(union, 1.0) >= 0.6
+
+
+def read_title(img: np.ndarray) -> str:
+    """The title under the picture. 5 Dec ("Elf" was read as nothing: one short italic word on a 2160 px wide strip):
+    when OCR reads nothing on the whole strip, the letters' own box is read again, cut out with a black margin."""
+    import cv2
+    text, _ = ocr_text(img)
+    if text:
+        return text
+    g = img.max(2) if img.ndim == 3 else img
+    ys, xs = np.where(g > TEXT_LEVEL)
+    if len(ys) < 20:
+        return ""
+    y0, y1 = max(0, int(ys.min()) - 30), min(g.shape[0], int(ys.max()) + 30)
+    x0, x1 = max(0, int(xs.min()) - 60), min(g.shape[1], int(xs.max()) + 60)
+    crop = cv2.copyMakeBorder(np.ascontiguousarray(img[y0:y1, x0:x1]), 40, 40, 200, 200, cv2.BORDER_CONSTANT)
+    return ocr_text(crop)[0]
+
+
+def letterbox(img: np.ndarray) -> tuple[float, float]:
+    """The share of the band's rows (top, bottom) that are black bars -- another movie often has other bars."""
+    g = img.max(2) if img.ndim == 3 else img
+    rows = (g > BLACK).mean(1) > 0.05
+    n = len(rows)
+    top = int(np.argmax(rows)) if rows.any() else n
+    bot = int(np.argmax(rows[::-1])) if rows.any() else n
+    return top / max(n, 1), bot / max(n, 1)
 
 
 def analyze(short: Path, progress=None) -> Layout:
@@ -183,15 +233,17 @@ def analyze(short: Path, progress=None) -> Layout:
     by0, by1 = int(box[1] / scale), int(box[3] / scale)
     lay = Layout(width=p["width"], height=p["height"], fps=p["fps"], frames=len(g), box=box)
     lay.shots = find_shots(g, (by0 + 2, by1 - 2))
-    heads = []
+    heads, masks, bars = [], [], []
     for k, s in enumerate(lay.shots):
         e = (lay.shots[k + 1] - 1) if k + 1 < len(lay.shots) else len(g) - 1
         mid = (s + e) // 2
         img = frame_rgb(short, mid, p["fps"])
-        title, _ = ocr_text(img[box[3]:, :])
+        title = read_title(img[box[3]:, :])
         head, hb = ocr_text(img[:box[1], :])
         lay.shot_titles.append(title)
         heads.append((head, hb))
+        masks.append(title_mask(img[box[3]:, :]))
+        bars.append(letterbox(img[box[1]:box[3], box[0]:box[2]]))
         if progress:
             progress(f"shot {k + 1} of {len(lay.shots)}: {title or '(no title)'}", (k + 1) / len(lay.shots))
     texts = [hd for hd, _b in heads if hd]
@@ -201,19 +253,130 @@ def analyze(short: Path, progress=None) -> Layout:
         pts = np.array([pt for b, _t in hb for pt in b])
         lay.headline_box = (int(pts[:, 0].min()), int(pts[:, 1].min()), int(pts[:, 0].max()) + 1,
                             int(pts[:, 1].max()) + 1)
-    # parts: consecutive shots with the same title (a shot without one joins the part before it)
-    parts: list[Part] = []
-    for k, s in enumerate(lay.shots):
-        e = (lay.shots[k + 1] - 1) if k + 1 < len(lay.shots) else len(g) - 1
-        t = lay.shot_titles[k]
-        if parts and (not t or norm_title(t) == norm_title(parts[-1].title) or not parts[-1].title):
-            parts[-1].last = e
-            if not parts[-1].title:
-                parts[-1].title = t
-        else:
-            parts.append(Part(index=len(parts) + 1, first=s, last=e, title=t))
-    lay.parts = parts
+    by_title = title_parts(short, g, box, scale, lay.fps, (by0 + 2, by1 - 2))
+    lay.parts = by_title if by_title else split_parts(lay.shots, lay.shot_titles, masks, bars, len(g))
+    for part in lay.parts:                       # every part's first frame is a shot of its own
+        if part.first not in lay.shots:
+            lay.shots = sorted(set(lay.shots) | {part.first})
     return lay
+
+
+TITLE_CHANGE = 1.0        # mean |difference| (0-255) of the strip under the band over 0.1 s: the title changed
+SOURCE_LAG_S = 2.0        # the title may change this long after the picture changed source (h4n_-7_7Pqs: 0.4 s)
+
+
+def title_changes(g: np.ndarray, y_from: int, fps: float) -> list[int]:
+    """The frames where the title under the picture changes (the strip under the band, frame against the frame 0.1 s
+    before -- a title fading in over a few frames counts too); the frame of the biggest single step."""
+    t = g[:, y_from:].astype(np.float32)
+    n = len(t)
+    if n < 2 or t.shape[1] == 0:
+        return []
+    k = max(1, int(round(fps * 0.1)))
+    d = np.zeros(n, np.float32)
+    d[k:] = np.abs(t[k:] - t[:-k]).mean((1, 2))
+    step = np.zeros(n, np.float32)
+    step[1:] = np.abs(np.diff(t, axis=0)).mean((1, 2))
+    out, i = [], 0
+    while i < n:
+        if d[i] <= TITLE_CHANGE:
+            i += 1
+            continue
+        j = i
+        while j < n and d[j] > TITLE_CHANGE:
+            j += 1
+        lo = max(1, i - k)
+        out.append(lo + int(np.argmax(step[lo:j])))
+        i = j + max(1, int(round(fps * 0.3)))
+    return out
+
+
+def title_parts(short: Path, g: np.ndarray, box: tuple, scale: float, fps: float,
+                band_rows: tuple[int, int]) -> list[Part] | None:
+    """5 Dec: the parts from the title under the picture AND the picture changing source. The Short
+    h4n_-7_7Pqs changes its title 24 frames AFTER its picture changes to the next movie (The Mask's first 24 frames
+    played under "The Fast and the Furious"): the title says THAT a new source starts, the picture's own cut just
+    before it (the biggest change of the band in the SOURCE_LAG_S before) says WHERE. A title that goes away, or
+    comes back the same, starts nothing. None when the Short shows no title at all (``split_parts`` then)."""
+    n = len(g)
+    y_from = int(box[3] / scale) + 1
+    changes = title_changes(g, y_from, fps)
+    b = g[:, band_rows[0]:band_rows[1]].astype(np.float32)
+    pic = np.zeros(n, np.float32)
+    pic[1:] = np.abs(np.diff(b, axis=0)).mean(axis=(1, 2))
+    settle = max(1, int(round(fps * 0.3)))
+
+    def look(frame: int):
+        img = frame_rgb(short, max(0, min(n - 1, frame)), fps)[box[3]:, :]
+        return img, title_mask(img)
+
+    ends = changes + [n]
+    first_img, first_mask = look(min(ends[0] - 1, ends[0] // 2) if ends[0] > 0 else 0)
+    parts: list[Part] = []
+    cur_mask = first_mask if first_mask.sum() >= 4 else None
+    parts.append(Part(index=1, first=0, last=n - 1, title=read_title(first_img) if cur_mask is not None else ""))
+    any_title = cur_mask is not None
+    for i, c in enumerate(changes):
+        nxt = ends[i + 1]
+        img, m = look(min(c + settle, (c + nxt) // 2))
+        if m.sum() < 4:                                  # the title went away: the part goes on
+            continue
+        any_title = True
+        if cur_mask is not None and same_title_mask(cur_mask, m):
+            continue                                     # the same title again
+        lo = max(parts[-1].first + 3, c - int(round(SOURCE_LAG_S * fps)))
+        if lo > c:
+            continue
+        cuts = [k for k in range(lo, c + 1) if pic[k] >= SHOT_DIFF / 2]
+        start = cuts[-1] if cuts else c                  # the picture's own LAST cut before the title changed (the
+        #                                                  biggest one could be a cut inside the movie before)
+        title = read_title(img)
+        if cur_mask is None and not parts[-1].title and parts[-1].first == 0 and len(parts) == 1 and start < fps:
+            parts[-1].title = title                      # the Short's very first title comes in late
+        else:
+            parts[-1].last = start - 1
+            parts.append(Part(index=len(parts) + 1, first=start, last=n - 1, title=title))
+        cur_mask = m
+    return parts if any_title else None
+
+
+BAR_CHANGE = 0.04         # the picture's black bars move by this share of the band: another source
+
+
+def split_parts(shots: list[int], titles: list[str], masks: list, bars: list, frames: int) -> list[Part]:
+    """Consecutive shots of one source are one part. 5 Dec (Elf, 17.0-21.9 s, was joined to The Mask: OCR read no
+    title there and a shot without a title joined the part before): a new part starts when
+      * the title's LETTERS change (``same_title_mask``: its pixels, whatever OCR reads), or
+      * the titles read differ, or
+      * no title on either side and the picture's black bars change (another movie's frame shape).
+    A shot whose title is the part's (or shows no title, the bars the same) joins it."""
+    parts: list[Part] = []
+    last_mask = None                                   # the part's last shot WITH a title
+    for k, s in enumerate(shots):
+        e = (shots[k + 1] - 1) if k + 1 < len(shots) else frames - 1
+        t = titles[k] if k < len(titles) else ""
+        m = masks[k] if k < len(masks) else None
+        has = m is not None and m.sum() >= 4
+        new = not parts
+        if parts:
+            same_m = same_title_mask(last_mask, m) if has else None
+            if same_m is False:
+                new = True
+            elif t and parts[-1].title and norm_title(t) != norm_title(parts[-1].title) and same_m is not True:
+                new = True
+            elif not has and last_mask is None and 0 < k < len(bars):
+                (a0, a1), (b0, b1) = bars[k - 1], bars[k]
+                new = abs(a0 - b0) > BAR_CHANGE or abs(a1 - b1) > BAR_CHANGE
+        if new:
+            parts.append(Part(index=len(parts) + 1, first=s, last=e, title=t))
+            last_mask = None
+        else:
+            parts[-1].last = e
+            if not parts[-1].title and t:
+                parts[-1].title = t
+        if has:
+            last_mask = m
+    return parts
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -327,7 +490,26 @@ def load_state(folder: Path) -> tuple[Layout, dict]:
     return lay, rest
 
 
+INDEX_RESCAN_S = 10 * 60      # 5 Dec: a title not found -> the drives are looked at again (at most this often)
+
+
 def identify(lay: Layout, files: list[str] | None = None) -> None:
+    """Every part's movie file. 5 Dec: when a title is not in the index (kept a day), the drives are looked at again
+    first -- the movies put into D:\\Shared\\Movies this morning were not in yesterday's index."""
+    if files is None and any(not (p.movie and Path(p.movie).is_file()) and p.title for p in lay.parts):
+        try:
+            fresh = time.time() - index_path().stat().st_mtime < INDEX_RESCAN_S
+        except OSError:
+            fresh = False
+        idx = movie_index()
+        if not fresh and any(p.title and not find_movie(p.title, idx) for p in lay.parts
+                             if not (p.movie and Path(p.movie).is_file())):
+            idx = movie_index(refresh=True)
+        files = idx
+    _identify(lay, files)
+
+
+def _identify(lay: Layout, files: list[str] | None = None) -> None:
     for part in lay.parts:
         if part.movie and Path(part.movie).is_file():
             continue
