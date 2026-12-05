@@ -427,11 +427,38 @@ def _frames_from(src: Path, first: int, fps: float, size: tuple[int, int] | None
         proc.wait()
 
 
-def bake_retimed(folder: Path, xml: Path) -> int:
+def raw_rates(lay: C.Layout) -> dict[str, float]:
+    """The movie's own frame rate behind every part's Topaz picture ({the enhanced file's path: fps})."""
+    from fractions import Fraction
+    from . import projects as P
+    from .enhance import PROJECT_FILE, PROJECT_SUB
+    out = {}
+    for part in lay.parts:
+        if not joinable(part):
+            continue
+        try:
+            rec = P.load(part.project).data.get("enhance") or {}
+            fps = (rec.get("piece") or {}).get("fps")
+            run = _part_xml(part).parent
+            for f in [Path(part.project) / PROJECT_SUB / PROJECT_FILE, *run.glob("extras/media/*enhanced*")]:
+                if fps:
+                    out[os.path.normcase(str(Path(f).resolve()))] = float(Fraction(str(fps)))
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+
+
+def bake_retimed(folder: Path, xml: Path, holds: dict[str, float] | None = None) -> int:
     """5 Dec: Premiere's build places every clip at 100 % (its scripting has no speed): a clip the competitor slowed
     down or sped up (Batman: one at 50 %, one at 98.7 %) showed the wrong frames -- past the piece's end: black. For a
     compilation every such clip's frames are written into a clip of their own (60 fps, the very source frame each
-    sequence frame shows: frame = floor(source time x the file's rate)), placed at 100 %. Returns how many."""
+    sequence frame shows: frame = floor(source time x the file's rate)), placed at 100 %. Returns how many.
+
+    5 Dec, ``holds`` ({Topaz file: the movie's rate}): Topaz's 60 fps picture INVENTS the pictures between two movie
+    frames; the Short shows every movie frame 2 or 3 times (h4n_-7_7Pqs: the checker found the copy's frame closer to
+    the competitor's next or previous frame every 2-3 frames). Each such clip is baked too: every sequence frame
+    holds the Topaz frame at its movie frame's own instant (floor(time x the movie's rate)) -- the Short's pattern."""
+    holds = holds or {}
     root = ET.parse(xml).getroot()
     seq = root.find(".//sequence")
     tracks = seq.findall("media/video/track")
@@ -440,16 +467,30 @@ def bake_retimed(folder: Path, xml: Path) -> int:
     made = 0
     for c in (tracks[0].findall("clipitem") if tracks else []):
         fc = _clip_facts(c, files)
-        if fc is None or abs(fc["speed"] - 1.0) < 1e-6 or fc["speed"] <= 0:
+        if fc is None or fc["speed"] <= 0:
+            continue
+        rf = holds.get(os.path.normcase(str(Path(fc["src"]).resolve())))
+        if abs(fc["speed"] - 1.0) < 1e-6 and not rf:
             continue
         pr = C.probe(fc["src"])
         sf, w, h = pr["fps"], pr["width"], pr["height"]
         n = fc["end"] - fc["start"]
-        want = [int(np.floor((fc["in"] * fc["speed"] + j * fc["speed"]) / fc["rate"] * sf + 1e-6)) for j in range(n)]
+        want = []
+        for j in range(n):
+            t = (fc["in"] * fc["speed"] + j * fc["speed"]) / fc["rate"]
+            if rf:                                       # the movie frame's own instant, then Topaz's frame there
+                want.append(int(round(np.floor(t * rf + 1e-6) / rf * sf)))
+            else:
+                want.append(int(np.floor(t * sf + 1e-6)))
         out_dir.mkdir(parents=True, exist_ok=True)
         dst = out_dir / f"{c.get('id')}.mp4"
+        # written at the size it is shown (a 3840 px Topaz picture at 45 % on the 1080 px sequence: 1728 px) -- a 4K
+        # clip of each made Premiere's build pass its 10 minutes; Scale becomes ~100 %, the place stays
+        k = min(1.0, fc["scale"] / 100.0 * 1.02)
+        bw, bh = max(2, int(np.ceil(w * k / 2)) * 2), max(2, int(np.ceil(h * k / 2)) * 2)
         enc = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{w}x{h}",
-                                "-r", str(SEQ_FPS), "-i", "-", "-c:v", "libx264", "-crf", "12", "-preset", "medium",
+                                "-r", str(SEQ_FPS), "-i", "-", "-vf", f"scale={bw}:{bh}:flags=lanczos",
+                                "-c:v", "libx264", "-crf", "14", "-preset", "fast",
                                 "-pix_fmt", "yuv420p", "-video_track_timescale", "60000", str(dst)],
                                stdin=subprocess.PIPE)
         cur, buf = want[0] - 1, None
@@ -481,9 +522,19 @@ def bake_retimed(folder: Path, xml: Path) -> int:
         ET.SubElement(r2, "ntsc").text = "FALSE"
         ET.SubElement(nf, "duration").text = str(n)
         sc = ET.SubElement(ET.SubElement(ET.SubElement(nf, "media"), "video"), "samplecharacteristics")
-        ET.SubElement(sc, "width").text = str(w)
-        ET.SubElement(sc, "height").text = str(h)
+        ET.SubElement(sc, "width").text = str(bw)
+        ET.SubElement(sc, "height").text = str(bh)
         c.insert(idx, nf)
+        for e in c.iter("effect"):                    # the same picture on the same place at its new size
+            if e.findtext("effectid") != "basic":
+                continue
+            for pp in e.findall("parameter"):
+                pid = pp.findtext("parameterid")
+                if pid == "scale":
+                    pp.find("value").text = f"{fc['scale'] * w / bw:.4f}"
+                elif pid == "center":
+                    pp.find("value/horiz").text = f"{fc['hz'] * w / bw:.7f}"
+                    pp.find("value/vert").text = f"{fc['vt'] * h / bh:.7f}"
         c.find("in").text, c.find("out").text = "0", str(n)
         if c.find("rate") is not None:
             c.find("rate").find("timebase").text = str(SEQ_FPS)
@@ -652,6 +703,23 @@ def part_captions(part: C.Part, fps: float) -> list:
     return out
 
 
+def _end_own_premiere(folder: Path) -> bool:
+    """Premiere is ended (its process) only when the project in its title is this compilation's own build."""
+    try:
+        from . import premiere
+        st = premiere.state()
+        if not st.running or st.project is None or not st.pid:
+            return False
+        own = Path(folder).resolve()
+        if own not in Path(st.project).resolve().parents:
+            return False
+        subprocess.run(["taskkill", "/PID", str(st.pid), "/T", "/F"], capture_output=True, timeout=60)
+        time.sleep(5)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def finish(folder: Path, zip_it: bool = True, build: bool = True) -> dict:
     from . import compilation_text as T
     from . import ppro_build, share_zip
@@ -661,10 +729,13 @@ def finish(folder: Path, zip_it: bool = True, build: bool = True) -> dict:
     try:                     # a Premiere with no project open still holds the last build's pictures (PermissionError)
         from . import ppro_bridge
         if ppro_bridge.alive():
-            ppro_build.project_op("close", ppro_build.target_for(folder / "edit"))
+            ppro_build.project_op("close", ppro_build.target_for(folder / "edit"), timeout=90)
         ppro_build.quit_premiere()
     except Exception:  # noqa: BLE001
-        pass
+        # 5 Dec: Premiere's closeDocument never came back (10:14 -> 10:49: every job after it waited, both builds
+        # "no answer from Premiere in 600 s"). When the only project it has open is THIS compilation's own build, it
+        # is ended (nothing of yours is in it); any other project open: left alone, the build says why.
+        _end_own_premiere(folder)
     media = folder / "edit" / "extras" / "media" / "text"
     media.mkdir(parents=True, exist_ok=True)
     sy = SEQ_H / lay.height
@@ -790,7 +861,7 @@ def finish(folder: Path, zip_it: bool = True, build: bool = True) -> dict:
     except Exception as e:  # noqa: BLE001
         rep["timing"] = {"error": f"{type(e).__name__}: {e}"}
     try:
-        rep["speed_baked"] = bake_retimed(folder, xml)
+        rep["speed_baked"] = bake_retimed(folder, xml, raw_rates(lay))
     except Exception as e:  # noqa: BLE001
         rep["speed_baked"] = f"{type(e).__name__}: {e}"
     rep["freezes"] = getattr(join, "freezes", 0)

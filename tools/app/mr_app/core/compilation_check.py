@@ -151,7 +151,24 @@ def check(competitor: Path, copy: Path, lay: C.Layout, caption_rows: tuple[int, 
     rep["all_pass"] = all(rep["pass"].values())
     # 5 Dec: every part on its own frames (a part still waiting for its movie file fails alone, the others can pass)
     rep["parts"] = []
+    try:
+        ec_all, em_all = envelope(competitor), envelope(copy)          # 50 a second
+    except Exception:  # noqa: BLE001
+        ec_all = em_all = None
     for p in lay.parts:
+        snd = None
+        if ec_all is not None:
+            a50, b50 = int(p.first / fps * 50), int((p.last + 1) / fps * 50)
+            best = (-2.0, 0)
+            for off in range(-10, 11):
+                a = ec_all[max(0, a50 + off):b50 + off]
+                b = em_all[max(0, a50):b50]
+                k = min(len(a), len(b))
+                if k > 10 and a[:k].std() > 0 and b[:k].std() > 0:
+                    r = float(np.corrcoef(a[:k], b[:k])[0, 1])
+                    if r > best[0]:
+                        best = (r, off)
+            snd = {"corr": round(best[0], 3), "offset_ms": best[1] * 20}
         a, b = p.first, min(p.last, n - 1)
         inside = lambda xs, a=a, b=b: [x for x in xs if a <= x <= b]          # noqa: E731
         bad = inside([x[0] for x in rep["picture_bad"]])
@@ -165,6 +182,7 @@ def check(competitor: Path, copy: Path, lay: C.Layout, caption_rows: tuple[int, 
                              "cuts_extra": ce, "caption_bad": len(capb), "caption_bad_first": capb[:12],
                              "headline_bad": len(hb), "titles_bad": len(tb),
                              "zncc_mean": round(float(np.mean(zs[a:b + 1])), 4) if zs[a:b + 1] else None,
+                             "sound": snd,
                              "pass": not (bad or cm or ce or capb or hb or tb)})
     if out:
         Path(out).write_text(json.dumps(rep, indent=1), encoding="utf-8")
