@@ -347,15 +347,18 @@ def refit_framing(xml: Path, short: Path, lay: C.Layout) -> dict:
         except cv2.error:
             rows.append({"clip": c.get("id"), "ecc": None})
             continue
-        a = float(warp[0, 0] + warp[1, 1]) / 2
+        ax, ay = float(warp[0, 0]), float(warp[1, 1])
+        a = (ax + ay) / 2
+        stretched = abs(ax / ay - 1.0) > 0.003         # (the Short stretched it: the bake makes the height right)
         tx, ty = float(warp[0, 2]), float(warp[1, 2])
-        k = a / (2 * g)                                  # media px per sequence px
-        # x_media = k * (x_seq - (0, t0)) + (tx, ty) / g  ->  the media centre's place in the sequence
-        px = (w / 2 - tx / g) / k
-        py = (h / 2 - ty / g) / k + t0
-        s_new = s / a
+        kx, ky = (ax, ay) if stretched else (a, a)
+        # x_media = k / (2 g) * (x_seq - (0, t0)) + (tx, ty) / g  ->  the media centre's place in the sequence
+        px = (w / 2 - tx / g) / (kx / (2 * g))
+        py = (h / 2 - ty / g) / (ky / (2 * g)) + t0
+        s_new = s / (ax if stretched else a)
         row = {"clip": c.get("id"), "ecc": round(float(cc), 4), "scale": [round(s, 3), round(s_new, 3)],
-               "pos": [[round(pos[0], 1), round(pos[1], 1)], [round(px, 1), round(py, 1)]]}
+               "pos": [[round(pos[0], 1), round(pos[1], 1)], [round(px, 1), round(py, 1)]],
+               "stretch": round(float(warp[0, 0] / warp[1, 1]), 5)}      # (height / width scale of the Short's)
         rows.append(row)
         if cc >= REFIT_MIN_ECC and 0.8 < a < 1.25:
             par["scale"].find("value").text = f"{s_new:.4f}"
@@ -528,7 +531,7 @@ def grade_png(png: Path, grade: list) -> None:
 
 
 def bake_retimed(folder: Path, xml: Path, holds: dict[str, float] | None = None,
-                 grades: dict[str, list] | None = None) -> int:
+                 grades: dict[str, list] | None = None, stretches: dict[str, float] | None = None) -> int:
     """5 Dec: Premiere's build places every clip at 100 % (its scripting has no speed): a clip the competitor slowed
     down or sped up (Batman: one at 50 %, one at 98.7 %) showed the wrong frames -- past the piece's end: black. For a
     compilation every such clip's frames are written into a clip of their own (60 fps, the very source frame each
@@ -569,6 +572,11 @@ def bake_retimed(folder: Path, xml: Path, holds: dict[str, float] | None = None,
         # clip of each made Premiere's build pass its 10 minutes; Scale becomes ~100 %, the place stays
         k = min(1.0, fc["scale"] / 100.0 * 1.02)
         bw, bh = max(2, int(np.ceil(w * k / 2)) * 2), max(2, int(np.ceil(h * k / 2)) * 2)
+        # 5 Dec: the Short stretched some pictures a little (F&F's scope picture: 1.3 % taller for its width) -- a
+        # Premiere clip has one Scale, so the stretch goes into the baked picture itself
+        st = float((stretches or {}).get(c.get("id") or "", 1.0))
+        if abs(st - 1.0) > 0.003 and 0.9 < st < 1.1:
+            bh = max(2, int(round(h * bw / w * st / 2)) * 2)
         def _write(vf: str) -> bool:
             enc = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s",
                                     f"{w}x{h}", "-r", str(SEQ_FPS), "-i", "-", "-vf", vf, "-c:v", "libx264", "-crf", "14",
@@ -824,9 +832,12 @@ def finish(folder: Path, zip_it: bool = True, build: bool = True) -> dict:
     short = Path(rest["short"])
     try:                     # a Premiere with no project open still holds the last build's pictures (PermissionError)
         from . import ppro_bridge
-        if ppro_bridge.alive():
-            ppro_build.project_op("close", ppro_build.target_for(folder / "edit"), timeout=90)
-        ppro_build.quit_premiere()
+        # 5 Dec: closing this compilation's own project hung Premiere twice (closeDocument never came back): when
+        # the project open in Premiere is this compilation's own build, Premiere is ended right away
+        if not _end_own_premiere(folder):
+            if ppro_bridge.alive():
+                ppro_build.project_op("close", ppro_build.target_for(folder / "edit"), timeout=90)
+            ppro_build.quit_premiere()
     except Exception:  # noqa: BLE001
         # 5 Dec: Premiere's closeDocument never came back (10:14 -> 10:49: every job after it waited, both builds
         # "no answer from Premiere in 600 s"). When the only project it has open is THIS compilation's own build, it
@@ -956,6 +967,12 @@ def finish(folder: Path, zip_it: bool = True, build: bool = True) -> dict:
         (folder / "edit" / "extras" / "timing_refit.json").write_text(json.dumps(rt, indent=1), encoding="utf-8")
     except Exception as e:  # noqa: BLE001
         rep["timing"] = {"error": f"{type(e).__name__}: {e}"}
+    try:                     # 5 Dec: the framing again, now on the right frames (the first fit ran on frames still
+        rf2 = refit_framing(xml, short, lay)     # 4-6 frames apart: F&F's clips stayed 4-8 px aside)
+        rep["framing2"] = {k: rf2[k] for k in ("clips", "changed")}
+        (folder / "edit" / "extras" / "framing_refit2.json").write_text(json.dumps(rf2, indent=1), encoding="utf-8")
+    except Exception as e:  # noqa: BLE001
+        rep["framing2"] = {"error": f"{type(e).__name__}: {e}"}
     try:
         try:
             grades = measure_grade(xml, short, lay)
@@ -967,7 +984,13 @@ def finish(folder: Path, zip_it: bool = True, build: bool = True) -> dict:
             g = grades.get(png.stem.split("-")[0] + "-")
             if g:
                 grade_png(png, g)
-        rep["speed_baked"] = bake_retimed(folder, xml, raw_rates(lay), grades)
+        try:
+            fr2 = json.loads((folder / "edit" / "extras" / "framing_refit2.json").read_text(encoding="utf-8"))
+            stretches = {r["clip"]: r["stretch"] for r in fr2.get("rows", [])
+                         if r.get("changed") and r.get("stretch")}
+        except (OSError, ValueError):
+            stretches = {}
+        rep["speed_baked"] = bake_retimed(folder, xml, raw_rates(lay), grades, stretches)
     except Exception as e:  # noqa: BLE001
         rep["speed_baked"] = f"{type(e).__name__}: {e}"
     rep["freezes"] = getattr(join, "freezes", 0)
@@ -1045,8 +1068,8 @@ def state_text(res: dict) -> str:
     if st == "done":
         return f"finished: {res.get('zip') or 'the zip is next to the folder'}"
     if st == "done_waiting":
-        return (f"finished without {res.get('text')}: the zip is made with that part empty -- add the movie file "
-                f"and it is made again")
+        return (f"finished without {res.get('text')} (no movie file yet): the zip is made with that part empty -- "
+                f"add the movie file and it is made again")
     if st == "need_movie":
         return f"waiting for a movie file: {res.get('text')}"
     if st == "stopped":
@@ -1309,5 +1332,6 @@ def _run(folder: Path, url: str, say, cancel) -> dict:
         return {"state": "failed", "text": text + " -- " + str((rep.get("premiere") or {}).get("why") or "no zip"),
                 "report": rep}
     if need:
-        return {"state": "done_waiting", "text": "; ".join(need), "report": rep, "zip": rep.get("zip")}
+        missing = [p.title or f"part {p.index}" for p in C.load_state(folder)[0].parts if p.state == "need_movie"]
+        return {"state": "done_waiting", "text": ", ".join(missing), "report": rep, "zip": rep.get("zip")}
     return {"state": "done", "text": text, "report": rep, "zip": rep.get("zip")}

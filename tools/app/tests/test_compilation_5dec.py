@@ -373,3 +373,26 @@ def test_a_clip_given_its_own_file_hands_the_media_description_on():
 def test_a_part_keeps_its_freezes_and_cutaways():
     assert "--audio-lines" in CP.ONE_TO_ONE_ARGS                 # join_takes: a freeze is not "played on"
     assert CP.ONE_TO_ONE_ENV["MATCH_CUTS_COMPETITOR_SPEED"] == "1"
+
+
+def test_a_hung_close_ends_premiere_only_when_it_holds_that_very_project(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from mr_app.core import ppro_bridge, ppro_build, premiere
+    target = tmp_path / "mine.prproj"
+    target.write_text("x")
+    killed = []
+
+    def hang(*a, **k):
+        raise ppro_bridge.BridgeError("no answer")
+    monkeypatch.setattr(ppro_build, "project_op", hang)
+    monkeypatch.setattr(ppro_build.time, "sleep", lambda s: None)
+    import subprocess as sp
+    monkeypatch.setattr(sp, "run", lambda cmd, **k: killed.append(cmd))
+    monkeypatch.setattr(premiere, "state", lambda: SimpleNamespace(running=True, pid=42, project=target))
+    ppro_build._close_or_end(target)
+    assert killed and killed[0][:3] == ["taskkill", "/PID", "42"]
+    killed.clear()
+    monkeypatch.setattr(premiere, "state", lambda: SimpleNamespace(running=True, pid=42, project=tmp_path / "yours.prproj"))
+    with pytest.raises(ppro_bridge.BridgeError):
+        ppro_build._close_or_end(target)
+    assert killed == []                                 # another project open in Premiere: never ended

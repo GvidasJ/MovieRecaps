@@ -372,8 +372,37 @@ def ensure_project(project: Path, run_dir: Path | None = None, force: bool = Fal
         return rec
     except Exception as e:  # noqa: BLE001 - the zip and the queue go on without it
         rec = {"ok": False, "why": f"{type(e).__name__}: {e}"[:500], "seconds": round(time.time() - t0, 1)}
+        try:                               # 5 Dec: the file this very build wrote stays the app's own (see above)
+            tg = target_for(Path(run_dir) if run_dir else Path(project) / "edit")
+            if tg.exists() and tg.stat().st_mtime >= t0 - 1:
+                rec["sha"], rec["file"] = _sha(tg), tg.name
+        except Exception:  # noqa: BLE001
+            pass
         _save_record(project, rec)
         return rec
+
+
+CLOSE_WAIT_S = 90.0
+
+
+def _close_or_end(target: Path) -> None:
+    """Close the app's own project in Premiere. 5 Dec: Premiere 24.0's closeDocument never came back for a
+    compilation's project (saved already: the build saves before it closes) and every later job waited -- when the
+    close does not answer in CLOSE_WAIT_S and the project in Premiere's title is this very file, Premiere is ended."""
+    import subprocess
+    from . import ppro_bridge, premiere
+    try:
+        project_op("close", target, timeout=CLOSE_WAIT_S)
+        return
+    except ppro_bridge.BridgeError:
+        pass
+    st = premiere.state()
+    own = st.project is not None and Path(st.project).resolve() == Path(target).resolve()
+    if st.running and st.pid and own:
+        subprocess.run(["taskkill", "/PID", str(st.pid), "/T", "/F"], capture_output=True, timeout=60)
+        time.sleep(5)
+        return
+    raise ppro_bridge.BridgeError(f"Premiere did not close {Path(target).name} (and has another project open)")
 
 
 def _build_checked(project: Path, run_dir: Path, xml: Path, target: Path) -> dict:
@@ -388,10 +417,10 @@ def _build_checked(project: Path, run_dir: Path, xml: Path, target: Path) -> dic
     rec = {"file": target.name, "sequence": p.sequence, "clips": sum(len(t) for t in p.video + p.audio),
            "premiere": (ppro_bridge.alive() or {}).get("host", "")}
     if not res.get("ok") or res.get("mismatch"):
-        project_op("close", target)
+        _close_or_end(target)
         rec.update(ok=False, why="; ".join((res.get("errors") or []) + (res.get("mismatch") or []))[:500])
         return rec
-    project_op("close", target)
+    _close_or_end(target)
     caps = ppro_captions.read_srt(run_dir / CAPTIONS) if (run_dir / CAPTIONS).is_file() else []
     cap_track = len(p.video) + 1
     if caps:
@@ -400,7 +429,7 @@ def _build_checked(project: Path, run_dir: Path, xml: Path, target: Path) -> dic
         tmp.replace(target)
         rec["captions"] = r["captions"]
     back = project_op("read", target)
-    project_op("close", target)
+    _close_or_end(target)
     rec["messages"] = ppro_bridge.MESSAGES[n_msgs:]
     why = check(p, back, rec.get("captions", 0), cap_track)
     rec.update(ok=not why, why="; ".join(why)[:500])
