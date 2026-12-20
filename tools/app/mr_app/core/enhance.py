@@ -242,6 +242,19 @@ def plan(m: Any, places: list[float], win_s: float, max_s: float = MAX_PIECE_S):
                        "scene")
 
 
+# 21 Dec ("Patrick Janes Animal Test In The Mentalist": keep_piece failed -- "the piece has 2993 frames, not 3000" --
+# the edit's clips were spread over most of the 43.5 min episode, and the Topaz piece became the whole episode, over
+# 5 GB): a piece sent to Topaz is never longer than this, whatever keep_piece did. A longer one is not sent; the row
+# says why (the video finishes on the normal RAW, with its zip).
+MAX_SEND_S = 180.0
+TOO_LONG_TEXT = "too long for Topaz"
+
+
+def too_long_why(seconds: float) -> str:
+    return (f"{TOO_LONG_TEXT}: the edit's clips are spread over {_clock(seconds)} of the RAW, a Topaz piece is at "
+            f"most {_clock(MAX_SEND_S)} -- not sent, the normal RAW stays")
+
+
 KEYFRAME_ROOM_S = 30.0              # a keyframe this far before the span / after it still starts / ends the piece
 
 
@@ -395,6 +408,8 @@ def make_piece(raw: str | os.PathLike, name: str, out_dir: str | os.PathLike, sp
     from match_cuts import excerpt as X
     if topaz_refused(project):                          # 21 Dec: the last door -- "No Topaz" sends nothing
         raise EnhanceError(f"not sent: {NO_TOPAZ_TEXT}")
+    if float(span[1]) - max(0.0, float(span[0])) + 2.0 > MAX_SEND_S:    # 21 Dec: the hard limit, before anything
+        raise EnhanceError(too_long_why(float(span[1]) - max(0.0, float(span[0]))))
     say = progress or (lambda share, text: None)
     raw = Path(raw)
     nm = names(out_dir, name)
@@ -407,6 +422,8 @@ def make_piece(raw: str | os.PathLike, name: str, out_dir: str | os.PathLike, sp
     end = min(dur_all, float(span[1])) if dur_all > 0 else float(span[1])                 #   that cannot be cut
     win = max(1.0, end - places[0])                                                       #   (Car Salesman: 3 s)
     max_s = win + 2.0
+    if max_s > MAX_SEND_S:                               # 21 Dec: the hard limit (never a whole episode)
+        raise EnhanceError(too_long_why(win))
     if way in (ENCODED, INTRA):                          # 19 Nov: asked for (a try after a failure)
         return _encoded_piece(raw, places, max_s, nm, name, project,
                               "another way of making the piece, after Topaz failed", t0, say, topaz_on, win,
@@ -420,6 +437,10 @@ def make_piece(raw: str | os.PathLike, name: str, out_dir: str | os.PathLike, sp
             raise
         return _encoded_piece(raw, places, max_s, nm, name, project, str(e), t0, say, topaz_on, win)
     n_plan = p.k1 - p.k0
+    if n_plan / float(m.rate) > MAX_SEND_S:              # 21 Dec: the keyframes around the span make it longer than
+        return _encoded_piece(raw, places, max_s, nm, name, project,       # the limit -> the exact window, encoded
+                              f"the copy from keyframe to keyframe would be {_clock(n_plan / float(m.rate))}, more "
+                              f"than {_clock(MAX_SEND_S)}", t0, say, topaz_on, win)
     work.mkdir(parents=True, exist_ok=True)
     mov = work / "piece.mov"
     say(0.55, "cutting the piece (stream copy)")
@@ -830,7 +851,7 @@ def watch(project: str | os.PathLike, now: float | None = None, timeout_s: float
 
 RESEND_DAYS = 3.0                      # 13 Nov: a piece never sent because of an error is sent again up to 3 days on
 RESEND_GAP_S = 30 * 60                 #   one try per project every 30 minutes (both computers sweep)
-_ON_PURPOSE = ("the quick check", "sending to topaz is off", "topaz is off")
+_ON_PURPOSE = ("the quick check", "sending to topaz is off", "topaz is off", "too long for topaz")
 
 
 def _resend_wanted(p, rec: dict) -> bool:

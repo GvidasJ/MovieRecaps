@@ -541,6 +541,12 @@ def _cover_all(project, say=None) -> dict:
         margin = COMP_MARGIN_S if comp else COVER_MARGIN_S                  # (5 Dec: a compilation part: 1 s)
         a_s = max(0.0, float(Fraction(lo - off) / fps) - margin)           # 17 Nov (your call): 10 s before the
         b_s = float(Fraction(hi - off) / fps) + margin                     #   first clip and after the last (was 1 s)
+        if b_s - a_s + 2.0 > E.MAX_SEND_S:               # 21 Dec: never a piece over 3 min (Patrick Jane: the whole
+            why = E.too_long_why(b_s - a_s)              #   episode, over 5 GB) -- not sent; the row says why
+            PJ.load(project).update(enhance={"state": "skipped", "why": why, "after_edit": None,
+                                             "too_long": round(b_s - a_s, 1)})
+            zip_when_done(project)
+            return {"ok": False, "why": why}
         p = PJ.load(project)
         old = str(rec.get("name") or E.safe_name(Path(p.folder).name))
         name = E.safe_name(Path(p.folder).name) + "_all"
