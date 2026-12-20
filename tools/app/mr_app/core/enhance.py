@@ -393,6 +393,8 @@ def make_piece(raw: str | os.PathLike, name: str, out_dir: str | os.PathLike, sp
     19 Nov: ``way`` -- "" / "copy": as above; "encoded" / "intra": the piece is encoded on purpose (another try
     after Topaz failed on the copied one: ``WAYS``)."""
     from match_cuts import excerpt as X
+    if topaz_refused(project):                          # 21 Dec: the last door -- "No Topaz" sends nothing
+        raise EnhanceError(f"not sent: {NO_TOPAZ_TEXT}")
     say = progress or (lambda share, text: None)
     raw = Path(raw)
     nm = names(out_dir, name)
@@ -836,9 +838,9 @@ def _resend_wanted(p, rec: dict) -> bool:
     now? 18 Nov: also a piece whose Topaz FAILED and could not be sent again at that moment (the Enhance folder or the
     RAW was away: the video stayed on the normal RAW for good) -- ``enhance_swap.cover_all`` stops after MAX_REDOS."""
     from .enhance_swap import MAX_REDOS, edit_made
-    if rec.get("state") not in ("skipped", "failed"):
+    if rec.get("state") not in ("skipped", "failed") or rec.get("no_topaz"):
         return False
-    if p.data.get("compilation_part"):                   # 5 Dec: a Compilation's part -- only its compilation's run
+    if p.data.get("compilation_part"):                  # 5 Dec: a Compilation's part -- only its compilation's run
         return False                                     #   sends its one piece (compilation_parts.send_piece)
     why = str(rec.get("why") or "").lower()
     if not why or any(w in why for w in _ON_PURPOSE):
@@ -864,6 +866,9 @@ def _resend(p, rec: dict) -> bool:
     -- the piece was never sent and nothing tried again): a finished edit whose piece was skipped because of an
     error gets its piece now (``enhance_swap.cover_all``). Not when it was skipped on purpose. True when it was sent."""
     if not _resend_wanted(p, rec):
+        return False
+    if topaz_refused(p.folder):                          # 21 Dec: "No Topaz" (read again from the disk)
+        keep_off(p.folder)
         return False
     rec2 = dict(rec, resend_try=time.time())
     p.update(enhance=rec2)
@@ -1124,6 +1129,10 @@ def _again(project, why: str) -> dict:
     """7 Nov (your call: no normal RAW in the timeline): Topaz failed -- the piece goes again (enhance_swap.cover_all,
     at most MAX_REDOS times); only then the normal RAW stays and the zip is made. 19 Nov: each time made another
     way (``WAYS``)."""
+    if topaz_refused(project):                           # 21 Dec: "No Topaz" -- never the retry ladder
+        keep_off(project)
+        _zip_now(project)
+        return {"state": "failed", "why": f"{why} -- not sent again: {NO_TOPAZ_TEXT}"}
     try:
         from . import enhance_swap as ES
         r = ES.cover_all(project)
@@ -2238,6 +2247,36 @@ def no_topaz(project: str | os.PathLike) -> dict:
         return {"ok": True, "why": "", "text": text}
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "why": f"{type(e).__name__}: {e}"}
+
+
+def topaz_refused(project: str | os.PathLike | None) -> str:
+    """21 Dec (20 Dec: Topaz crashed with code 3221225477 and the retry sent a new piece, _all2, for a video set to
+    "No Topaz" -- project.update merges, so the failure wrote state "failed" while no_topaz stayed True, and the
+    retry ladder only looked at the state). Every path that sends a piece asks this RIGHT before it sends: project.json
+    read again from the disk (not a copy loaded earlier). The reason when this video must not go to Topaz, else ""."""
+    if not project:
+        return ""
+    try:
+        from . import projects as PJ
+        d = PJ.read_json(Path(project) / PJ.FILE)
+        rec = d.get("enhance") if isinstance(d.get("enhance"), dict) else {}
+        if rec.get("no_topaz") or rec.get("state") == "off":
+            return str(rec.get("why") or NO_TOPAZ_TEXT) if rec.get("state") == "off" else NO_TOPAZ_TEXT
+    except Exception:  # noqa: BLE001 - no project.json to read: nothing says no
+        pass
+    return ""
+
+
+def keep_off(project: str | os.PathLike) -> None:
+    """A failure that came in for a "No Topaz" video: the state goes back to "off" (no retry, the zip is made)."""
+    try:
+        from . import projects as PJ
+        d = PJ.read_json(Path(project) / PJ.FILE)
+        rec = d.get("enhance") if isinstance(d.get("enhance"), dict) else {}
+        if rec.get("no_topaz") and rec.get("state") != "off" and not d.get("compilation_part"):
+            PJ.load(project).update(enhance={"state": "off", "why": NO_TOPAZ_TEXT})
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def topaz_again(project: str | os.PathLike) -> dict:

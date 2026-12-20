@@ -1242,7 +1242,11 @@ class RunLock:
 def send_piece(part: C.Part) -> dict:
     """The part's ONE Topaz piece (enhance_swap.cover_all: only the played parts, 1 s around them, under the
     project's send lock; never a second one while the first is alive)."""
+    from . import enhance as E
     from . import enhance_swap as ES
+    no = E.topaz_refused(part.project)                   # 21 Dec: "No Topaz" -- read again right before sending
+    if no:
+        return {"ok": False, "why": no}
     return ES.cover_all(Path(part.project))
 
 

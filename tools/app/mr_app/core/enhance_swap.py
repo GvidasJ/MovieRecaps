@@ -505,6 +505,8 @@ def _cover_all(project, say=None) -> dict:
     from . import enhance as E
     from . import projects as PJ
     try:
+        if E.topaz_refused(project):                     # 21 Dec: "No Topaz" (project.json read again)
+            return {"ok": True, "why": E.NO_TOPAZ_TEXT, "clips": 0}
         comp = bool(PJ.load(project).data.get("compilation_part"))
         if comp and _piece_alive(PJ.load(project).data.get("enhance") or {}):
             return {"ok": True, "why": "its one piece is with Topaz", "clips": 0}
@@ -558,6 +560,8 @@ def _cover_all(project, say=None) -> dict:
         kind, want_parts = E.next_way(tries) if rec.get("state") in ("skipped", "failed") else (E.COPY, False)
         if comp:
             want_parts = True                            # 5 Dec: a compilation's piece: only the played parts
+        if E.topaz_refused(p.folder):                   # 21 Dec: asked again right before the piece is made
+            return {"ok": True, "why": E.NO_TOPAZ_TEXT, "clips": 0}
         info = E.make_piece(media, name, folder, (a_s, b_s), project=p.folder,
                             topaz_on=str((rec.get("piece") or {}).get("topaz_on") or rec.get("topaz_on") or ""),
                             progress=(lambda s, t: say(s, t)) if say else None, way=kind)
