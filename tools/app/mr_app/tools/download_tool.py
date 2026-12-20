@@ -992,9 +992,13 @@ class VideoRow(W.Card):
         self.b_enh.setVisible(bool(it.enhance_late) and it.state in (DONE, FAILED, STOPPED))
         es = it.steps.get("enhance") or Step()
         off = es.text == NO_TOPAZ_TEXT
-        self.b_notopaz.setVisible(bool(it.enhance) and it.project is not None and not off and es.state != S_DONE
-                                  and "enhance" in it.steps)
-        self.b_topaz_again.setVisible(bool(it.enhance) and it.project is not None and off)
+        # 21 Dec: both buttons in every state of the row -- also while the edit runs and after a FAIL (until now only
+        # once the row had its Topaz step, after the edit). Not on Just cuts (no Topaz there), not once the edit plays
+        # the enhanced picture.
+        topaz_row = (it.project is not None and it.kind != NV.JUST_CUTS
+                     and (bool(it.enhance) or "enhance" in it.steps))
+        self.b_notopaz.setVisible(topaz_row and not off and es.state != S_DONE)
+        self.b_topaz_again.setVisible(topaz_row and off)
         self.b_remove.setEnabled(not busy and not (it.job is not None and it.job.state == J.RUNNING))
 
     def _mono(self, it: "Item") -> None:

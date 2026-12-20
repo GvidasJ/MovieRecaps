@@ -117,3 +117,34 @@ def test_topaz_again_lets_it_go_again(tmp_path, monkeypatch):
     monkeypatch.setattr(ES, "cover_all", lambda *a, **k: {"ok": True, "clips": 0, "why": "nothing to send"})
     E.topaz_again(p.folder)
     assert E.topaz_refused(p.folder) == ""
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# 21 Dec, job 5: "No Topaz" and "Topaz again" on the row in every state (also while the edit runs, after a FAIL)
+# ---------------------------------------------------------------------------------------------------------------------
+from test_newvideo_ui import COMP, page  # noqa: E402,F401 - the New video page fixture
+
+
+@pytest.mark.parametrize("state", ["WORKING", "SENT", "FAILED", "STOPPED", "DONE"])
+def test_the_buttons_are_there_in_every_state(page, tmp_path, state):  # noqa: F811
+    from mr_app.tools import download_tool as D
+    p = PJ.create(tmp_path / "projects", competitor_url=COMP, raw_url="https://youtu.be/AbCdEf12345")
+    it = D.Item(COMP, raw_url="https://youtu.be/AbCdEf12345", project=p.folder, name=p.folder.name,
+                state=getattr(D, state))
+    it.enhance = True                                    # no Topaz step yet: the edit runs / failed
+    page.items.append(it)
+    row = D.VideoRow(page, it)
+    page.rows[it.id] = row
+    row.refresh()
+    assert not row.b_notopaz.isHidden() and row.b_topaz_again.isHidden()
+    it.steps["enhance"] = D.Step(D.S_NOTE, 1.0, D.NO_TOPAZ_TEXT, None)   # pressed: now "Topaz again"
+    row.refresh()
+    assert row.b_notopaz.isHidden() and not row.b_topaz_again.isHidden()
+
+
+def test_no_topaz_pressed_while_the_edit_runs_holds_after_the_edit(tmp_path, zips, no_send):
+    """No Topaz before any piece: the project is off, and the edit's end sends nothing."""
+    p = PJ.create(tmp_path / "projects", name="running")
+    r = E.no_topaz(p.folder)
+    assert r["ok"] and E.topaz_refused(p.folder)
+    assert ES.cover_all(p.folder)["clips"] == 0 and no_send == []
