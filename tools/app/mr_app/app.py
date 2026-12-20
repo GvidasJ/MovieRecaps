@@ -56,6 +56,12 @@ def main(argv: list[str] | None = None) -> int:
         p = shortcut.make()
         print(f"desktop shortcut: {p}")
         return 0
+    # 21 Dec: one app per computer (every copy ran the queue and Topaz). A second start brings the open window to the
+    # front and exits. (--screenshot: the tests' picture of the window, not a real start.)
+    from .core import single
+    if "--screenshot" not in argv and not single.acquire():
+        single.ask_front()
+        return 0
     try:                                     # the app's own taskbar icon and notification sender (not python's)
         from . import APP_ID
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
@@ -82,7 +88,9 @@ def main(argv: list[str] | None = None) -> int:
     theme.warm_fonts(app.font())             # the emoji font's first lookup (~0.5 s) before the window, not on a page
     win = MainWindow(tools())
     win.show()
-    if "--tab" in argv:                      # open on that tab (download, convert, template, match_cuts)
+    if "--screenshot" not in argv:
+        win._single_server = single.serve(win)
+    if "--tab" in argv:                     # open on that tab (download, convert, template, match_cuts)
         win.select(argv[argv.index("--tab") + 1])
     if "--screenshot" in argv:               # (tests: a picture of the window, then quit)
         from PySide6.QtCore import QTimer
