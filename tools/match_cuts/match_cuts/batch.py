@@ -359,6 +359,25 @@ def hand_checks(stdout: str) -> list[str]:
 VALIDATION_FAIL = "XML/EDL re-parse validation did not pass"     # verify.check_deliverables' "exports NOT validated"
 
 
+CAPTIONS_MISSING = "2_captions.srt MISSING"
+CAPTIONS_MISSING_NOTE = "the edit is fine, only its captions are missing (Try again makes only the captions)"
+
+
+def captions_only_missing(c: dict) -> bool:
+    """The deliverables check failed only because 2_captions.srt is missing (an export check of 1_edit.xml may be
+    there too: that is a note anyway); never when 1_edit.xml is empty or another file is missing."""
+    fl = [str(f) for f in (c.get("failures") or [])]
+    if not any(CAPTIONS_MISSING in f for f in fl):
+        return False
+    rest = [f for f in fl if CAPTIONS_MISSING not in f and not f.startswith(VALIDATION_FAIL)]
+    return not rest and not any("XML EMPTY" in f for f in fl)
+
+
+def captions_missing(r: dict | None) -> bool:
+    """A run's result (or checks_of) whose only problem is its missing captions."""
+    return any(str(n).startswith(CAPTIONS_MISSING_NOTE) for n in ((r or {}).get("notes") or []))
+
+
 def checks_of(run_dir: Path | None) -> dict:
     """The run's hard checks (check_all.read_run): {'pass', 'failures', 'notes', 'row'}. Night 7: when every
     deliverable is there and the only problem is "exports NOT validated" (a hard check of 1_edit.xml -- a flash frame,
@@ -378,6 +397,16 @@ def checks_of(run_dir: Path | None) -> dict:
                 # (night 8: an edit with no clip is a FAIL, never "OK with a note")
                 notes.append("every file is there, but a check of 1_edit.xml found something to look at in "
                              "Premiere: " + "; ".join(f[len(VALIDATION_FAIL):].strip(" :") for f in fl)[:900])
+                continue
+            if k == "deliverables" and captions_only_missing(c):
+                # 21 Dec ("deliverables: fail -- 2_captions.srt MISSING" after the captions step was cut off): the
+                # edit is fine, only its captions are missing -- OK with a note (Topaz and the zip go on); Try again
+                # redoes only the captions
+                notes.append(CAPTIONS_MISSING_NOTE + " -- " + next(f for f in fl if CAPTIONS_MISSING in f)[:600])
+                vf = [f for f in fl if f.startswith(VALIDATION_FAIL)]
+                if vf:
+                    notes.append("a check of 1_edit.xml found something to look at in Premiere: "
+                                 + "; ".join(f[len(VALIDATION_FAIL):].strip(" :") for f in vf)[:900])
                 continue
             fails.append(f"{k}: {c.get('status', 'not run')} -- {c.get('summary', '')}".strip(" -"))
             fails += [f"  {f}" for f in fl[:8]]

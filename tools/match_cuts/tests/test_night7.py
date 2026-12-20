@@ -141,7 +141,8 @@ def test_only_exports_not_validated_is_ok_with_a_note(monkeypatch, tmp_path):
                    "8/9 deliverables present (2_captions.srt MISSING), exports NOT validated, 0 stage errors")
     monkeypatch.setattr(check_all, "read_run", lambda case, run_dir, scored=True: missing)
     c2 = batch.checks_of(tmp_path)
-    assert not c2["pass"] and batch.verdict({"pass": False}) == "FAIL"
+    # 21 Dec (your call): only the captions missing is OK with a note too (Try again makes only the captions)
+    assert c2["pass"] and batch.captions_missing(c2) and batch.verdict(dict(c2)) == "OK (with a note)"
 
 
 def test_the_batch_summary_says_no_captions_and_lists_doubtful_lines(tmp_path):

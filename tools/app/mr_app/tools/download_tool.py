@@ -167,6 +167,18 @@ def waits_for_pick(it: "Item") -> bool:
     return it.state == SENT and j is not None and J.needs_check(j)
 
 
+def captions_redo(it: "Item") -> bool:
+    """21 Dec: a finished edit (OK with a note) whose only problem is its missing captions -- Try again makes only
+    them (the same run folder goes on)."""
+    if it.state != DONE or it.kind == NV.JUST_CUTS or it.project is None:
+        return False
+    try:
+        from match_cuts import batch
+        return batch.captions_missing(it.result) and bool((it.result or {}).get("run_dir"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def off_thread(fn, done, failed=None) -> None:
     """``ui.background.call`` -- the one way this page runs a disk write off the window's thread (tests replace it to
     run at once)."""
@@ -970,7 +982,7 @@ class VideoRow(W.Card):
         self.b_change.setVisible(done_ok and bool(it.channel) and self._asking != "change")
         self.b_comp.setVisible(done_ok and just and self._asking != "competitor")
         self.b_stop.setVisible(busy)
-        self.b_retry.setVisible(it.state in (FAILED, STOPPED))
+        self.b_retry.setVisible(it.state in (FAILED, STOPPED) or captions_redo(it))
         failed = it.state in (FAILED, STOPPED) or (it.state == DONE and it.result.get("label") not in
                                                    (None, "", "PASS", "OK with a note", "Cuts ready"))
         paused = it.job is not None and getattr(it.job, "state", None) == J.PAUSED      # 30 Oct: a paused edit too
@@ -2334,8 +2346,10 @@ class DownloadPage(QWidget):
         from .match_cuts_tool import title_changed
         title_changed(self.ctx, folder)
 
-    def send_to_edit(self, it: Item, start: bool = False) -> None:
-        """The ready video into the Match cuts queue (its run folder: the project's 'edit'), started by itself."""
+    def send_to_edit(self, it: Item, start: bool = False, captions_only: bool = False) -> None:
+        """The ready video into the Match cuts queue (its run folder: the project's 'edit'), started by itself.
+        ``captions_only`` (21 Dec): the finished edit's own run folder goes on (marked as paused: the tool's --resume
+        takes every finished step from its caches) -- only the missing captions are made again."""
         from ..core import flow
         from ..core import projects as PJ
         mc = self.ctx.pages.get("match_cuts") if hasattr(self.ctx, "pages") else None
@@ -2350,6 +2364,7 @@ class DownloadPage(QWidget):
         it.job = None
         self._step(it, "edit", S_RUN, 0.0, "going into the Match cuts queue")
         folder, channel, title, fast, speed = it.project, it.channel, it.title, it.mode == J.FAST, it.speed
+        old_run = str((it.result or {}).get("run_dir") or "") if captions_only else ""
 
         def work():
             try:
@@ -2363,7 +2378,14 @@ class DownloadPage(QWidget):
                     # when the two links were in the wrong fields)
                     flow.set_roles(p.folder, raw_name, "form")
                     p = PJ.load(folder)
-                return flow.edit_job(p, fast, speed)
+                job = flow.edit_job(p, fast, speed)
+                if captions_only:
+                    rd = Path(old_run or str(p.step("edit").get("run_dir") or ""))
+                    if old_run and (rd / "1_edit.xml").is_file():
+                        from ..core import pause as PZ
+                        PZ.mark(rd, step="captions", plain="Try again: only the captions")
+                        job.resume, job.run_dir = True, rd
+                return job
             except Exception as e:  # noqa: BLE001 - said on the row in plain words
                 return NV.plain_error(e)
 
@@ -2606,6 +2628,9 @@ class DownloadPage(QWidget):
     # -- the row's buttons --
     def retry(self, it: Item) -> None:
         """Try again: continues from the step that failed (the done ones are kept)."""
+        if captions_redo(it):                            # 21 Dec: the edit is fine, only its captions are missing --
+            self.send_to_edit(it, start=True, captions_only=True)       # the same run folder goes on (the finished
+            return                                                      # steps from the caches): only the captions
         stage = it.failed_step or "download"
         it.error = ""
         it.result = {}
