@@ -243,7 +243,8 @@ class JobThread(QThread):
             from ..core import projects as PJ
             for k in range(3):               # 18 Nov: project.json on the share may not answer for a moment (the
                 try:                         #   laptop): tried again -- unwritten, the video got no Topaz and no zip
-                    flow.record_edit(PJ.load(self.job.project), res)
+                    flow.record_edit(PJ.load(self.job.project), res,        # 21 Dec: each step's own name on the row
+                                     say=lambda text, jid=self.job.id: self.progress.emit(jid, text, 0.99))
                     break
                 except Exception as e:  # noqa: BLE001
                     from ..core import trouble

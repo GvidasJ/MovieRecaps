@@ -392,8 +392,15 @@ def template_for_job(job: Any) -> tuple[Path | None, Path | None]:
     return out, (wm if wm is not None and wm.is_file() else None)
 
 
-def record_edit(p: P.Project, res: dict) -> None:
-    """The edit's result in project.json."""
+def record_edit(p: P.Project, res: dict, say=None) -> None:
+    """The edit's result in project.json. ``say(text)`` (21 Dec): each step after the run says its own name on the
+    row (the row said "Writing the report" for 20 minutes while the Topaz piece was cut)."""
+    def tell(text: str) -> None:
+        if say is not None:
+            try:
+                say(text)
+            except Exception:  # noqa: BLE001 - a row line never stops the work
+                pass
     label = res.get("label", "FAIL")
     state = P.DONE if label in ("PASS", "OK with a note") else (P.FAILED if label not in ("STOPPED", "PAUSED") else
                                                                 P.WAITING)          # (night 15: paused = waiting)
@@ -416,22 +423,26 @@ def record_edit(p: P.Project, res: dict) -> None:
             pass
         try:                                     # 7 Nov (your call): no small cuts -- the pieces of one continuous
             from . import join_clips             #   take are joined into one clip (V1 and A1)
+            tell("Joining the clips of one take")
             join_clips.join(Path(res["run_dir"]) / "1_edit.xml")
         except Exception:  # noqa: BLE001
             pass
         try:                                     # 7 Nov (your call: everything in enhanced): clips outside the
             from . import enhance_swap as ES     #   piece Topaz has -> a new piece with all of them goes instead
-            ES.cover_all(p.folder)
+            tell("Cutting the piece for Topaz")
+            ES.cover_all(p.folder, say=(lambda _s, t: tell(f"Cutting the piece for Topaz -- {t}")) if say else None)
         except Exception:  # noqa: BLE001
             pass
         try:                                     # 7 Nov: the enhanced piece is back already -> the edit, matched on
             from . import enhance_swap as ES     #   the normal RAW, plays its picture now
             if (P.load(p.folder).data.get("enhance") or {}).get("state") == "used":
+                tell("Putting the enhanced picture in")
                 ES.swap_in(p.folder)
         except Exception:  # noqa: BLE001
             pass
         try:                                     # 7 Nov (your call): only the scene stays -- the downloaded RAW,
             from . import archive, run as RN     #   its conversion, an older piece nothing plays leave the folder
+            tell("Keeping only the scene")
             if RN.scene_env():
                 q = P.load(p.folder)
                 if ((q.data.get("enhance") or {}) if isinstance(q.data.get("enhance"), dict) else {}).get(
@@ -444,6 +455,7 @@ def record_edit(p: P.Project, res: dict) -> None:
             from . import share_zip              #   day 16: the whole folder -- in its own thread, nothing waits)
             rec = P.load(p.folder).data.get("enhance")
             if not (isinstance(rec, dict) and rec.get("state") == "sent"):     # 7 Nov: with Topaz still: the zip
+                tell("Making the zip")
                 share_zip.make_later(Path(p.folder), Path(res["run_dir"]))     #   comes with the Topaz picture
         except Exception:  # noqa: BLE001                                      #   (enhance_swap.zip_when_done)
             pass

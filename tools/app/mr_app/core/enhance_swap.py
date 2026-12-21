@@ -460,10 +460,50 @@ def cover_all(project, say=None) -> dict:
     lock = _send_lock(project)
     if lock is None:
         return {"ok": True, "why": "another run is making this video's Topaz piece now", "clips": 0}
+    stop, say = _size_watch(project, say) if say else (None, say)    # 21 Dec: the row says how far the cut is
     try:
         return _cover_all(project, say)
     finally:
+        if stop is not None:
+            stop.set()
         lock.unlink(missing_ok=True)
+
+
+SIZE_LOOK_S = 2.0
+
+
+def _size_watch(project, say):
+    """21 Dec: while the piece is cut, every SIZE_LOOK_S the size of what is written so far (the piece and its parts
+    in the Enhance folder, the project's own piece.mov) goes to ``say`` as "<what it is doing> -- 120 MB". In its own
+    thread (the Enhance folder may be over the network). Returns (the event that stops it, the ``say`` to give the
+    cut: its own lines go on to ``say`` and say what the size line is about)."""
+    import threading
+    from . import enhance as E
+    stop = threading.Event()
+    last = {"text": "cutting"}
+    prefix = E.safe_name(Path(project).name) + "_all"
+
+    def inner(share, text):
+        last["text"] = str(text)
+    orig = say
+
+    def look():
+        while not stop.wait(SIZE_LOOK_S):
+            try:
+                from . import projects as PJ
+                rec = PJ.read_json(Path(project) / PJ.FILE).get("enhance") or {}
+                folder = Path(rec.get("folder") or E.share_dir())
+                files = list(folder.glob(prefix + "*_TOENHANCE*")) + [Path(project) / E.PROJECT_SUB / "piece.mov"]
+                mb = sum(f.stat().st_size for f in files if f.is_file()) / 1e6
+            except Exception:  # noqa: BLE001
+                continue
+            if mb > 0 and not stop.is_set():
+                try:
+                    orig(0.0, f"{last['text']} -- {mb:.0f} MB")
+                except Exception:  # noqa: BLE001
+                    pass
+    threading.Thread(target=look, name="piece-size", daemon=True).start()
+    return stop, (lambda share, text: (inner(share, text), orig(share, text)))
 
 
 def _send_lock(project) -> Path | None:

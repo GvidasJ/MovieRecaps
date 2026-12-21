@@ -36,6 +36,10 @@ PLAIN: dict[str, tuple[str, str]] = {
     "S8 match-geometry render context": ("Making the Premiere files", "Making the Premiere files"),
     "S9 verify": ("Double-checking every cut against the competitor", "Double-checking cuts"),
     "S10 report": ("Writing the report", "Writing the report"),
+    # 21 Dec: after the report (pipeline.run's last steps; the app's own steps after the run say theirs on the row)
+    "S11 tidying the RAW files": ("Tidying the RAW files", "Tidying the RAW files"),
+    "S11 putting the edit on the whole movie": ("Putting the edit on the whole movie", "Edit on the whole movie"),
+    "S11 keeping only the scene": ("Keeping only the scene", "Keeping only the scene"),
 }
 # a stage not named above: by its number
 BY_NUMBER: dict[str, tuple[str, str]] = {

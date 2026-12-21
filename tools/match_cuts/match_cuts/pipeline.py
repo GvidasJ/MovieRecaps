@@ -4759,12 +4759,17 @@ def run_once(cfg: Config) -> dict:
         if isinstance(ctx.exports, dict) and isinstance(ctx.exports.get("files"), dict):
             for key in ("report", "verify"):
                 ctx.exports["files"][key] = ctx.paths.get(key)
+        # 21 Dec: the steps after the report say their own names (the row said "Writing the report" for 20 min
+        # while these ran) -- a stage line each, read by batch.latest_progress / stage_names
+        log.info("== S11 tidying the RAW files")
         one_raw_file(ctx)              # day 12: a 5.1 RAW leaves one RAW file in the run folder (raw_stereo)
         drop_analysis_copy(ctx)        # day 13: 1_edit.xml plays the original RAW -- the converted copy goes
         if ctx.excerpt is not None:    # day 14: the edit moved onto the movie, the piece deleted
+            log.info("== S11 putting the edit on the whole movie")
             from . import excerpt
             ctx.finish["excerpt"] = excerpt.finish(ctx)
         if getattr(cfg, "premiere", False):    # day 16: 1_edit.xml plays only the movie's piece (+- 10 min)
+            log.info("== S11 keeping only the scene")
             from . import keep_piece
             ctx.finish["keep_piece"] = keep_piece.finish(ctx)
     finally:
