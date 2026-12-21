@@ -924,6 +924,7 @@ def watch(project: str | os.PathLike, now: float | None = None, timeout_s: float
 
 
 RESEND_DAYS = 3.0                      # 13 Nov: a piece never sent because of an error is sent again up to 3 days on
+ASKED_GAP_S = 2 * 60                   # 21 Dec: "Topaz again" not sent yet: tried again this often (folder answers)
 RESEND_GAP_S = 30 * 60                 #   one try per project every 30 minutes (both computers sweep)
 _ON_PURPOSE = ("the quick check", "sending to topaz is off", "topaz is off", "too long for topaz")
 
@@ -949,9 +950,12 @@ def _resend_wanted(p, rec: dict) -> bool:
         fin = datetime.fromisoformat(str(ed.get("finished"))).timestamp()
     except (TypeError, ValueError):
         return False
-    if time.time() - fin > RESEND_DAYS * 86400:
+    asked = bool(rec.get("asked_again")) and rec.get("state") == "skipped"
+    # 21 Dec: "Topaz again" that could not send its piece (the Enhance folder offline) is sent by itself when the
+    # folder answers again -- no 3-day limit for that (you asked for it), and looked at every ASKED_GAP_S
+    if time.time() - fin > RESEND_DAYS * 86400 and not asked:
         return False
-    if time.time() - float(rec.get("resend_try") or 0) < RESEND_GAP_S:
+    if time.time() - float(rec.get("resend_try") or 0) < (ASKED_GAP_S if asked else RESEND_GAP_S):
         return False
     return Path(share_dir()).is_dir()
 
@@ -1763,6 +1767,9 @@ def _topaz_tries(src: str | os.PathLike, dst: str | os.PathLike, out_frames: int
             else:
                 raise
             _unlink_soon(Path(dst))
+            from . import gpu_turn                       # 21 Dec: after a crash (3221225477 ...) the next try waits
+            if gpu_turn.is_crash(str(e)) or str(e).startswith("Topaz stopped (code"):   # until the graphics card
+                gpu_turn.wait_gpu_free(cancel)                                        # is free
 
 
 def _run_topaz_once(src, dst, out_frames: int, tz: Topaz, progress, cancel, vram: float, scale: int = 2,
@@ -2381,7 +2388,7 @@ def topaz_again(project: str | os.PathLike) -> dict:
     try:
         p = PJ.load(project)
         p.update(enhance={"state": "skipped", "why": "Topaz comes after the edit", "after_edit": True,
-                          "no_topaz": False, "redos": 0})
+                          "no_topaz": False, "redos": 0, "asked_again": time.time()})   # 21 Dec: (see _resend_wanted)
         from . import enhance_swap as ES
         r = ES.cover_all(p.folder)
         if r.get("ok") and r.get("clips"):
@@ -2768,6 +2775,7 @@ class Worker:
                  scan_s: float = SCAN_S, hold: Callable[[], str] | None = None,
                  machine: Callable[[], str] | None = None):
         self.folder = folder if callable(folder) else (lambda f=Path(folder): f)
+        self.after_crash = False        # 21 Dec: the last piece crashed Topaz (the next waits for a free GPU)
         self.hold = hold                # 29 Oct: why not to start Topaz now ('' = go): an edit running here
         self.machine = machine          # 30 Oct: "pc" / "laptop" -- only the pieces meant for it (or for either)
         self.on_change = on_change
@@ -2813,6 +2821,18 @@ class Worker:
             me = self.machine() if self.machine is not None else ""
         except Exception:  # noqa: BLE001
             me = ""
+        if not why:                     # 21 Dec: ANY edit on this computer (a Just cuts run, a compilation part ...)
+            from . import gpu_turn
+            why = gpu_turn.edit_running()
+            if why:
+                why = "the edit running on this computer is done"
+        if not why and self.after_crash:  # 21 Dec: the last piece crashed Topaz -- the graphics card must be free
+            from . import gpu_turn
+            busy = gpu_turn.gpu_busy(gpu_turn.gpu_state())
+            if busy:
+                why = f"the graphics card is free again after Topaz crashed ({busy})"
+            else:
+                self.after_crash = False
         if why:                         # the graphics card is busy with an edit: the piece waits (nobody takes it)
             if waiting_pieces(folder, machine=me):
                 self.note = f"a piece waits until {why}"
@@ -2823,7 +2843,11 @@ class Worker:
                 continue
             job = Job(nm.name)
             self.jobs = (self.jobs + [job])[-20:]
-            return enhance_one(nm, token, None, job, self.cancel, self.on_change)
+            got = enhance_one(nm, token, None, job, self.cancel, self.on_change)
+            if job.state == "failed":
+                from . import gpu_turn
+                self.after_crash = gpu_turn.is_crash(job.why) or "Topaz stopped (code" in job.why
+            return got
         return None
 
     def _loop(self) -> None:
