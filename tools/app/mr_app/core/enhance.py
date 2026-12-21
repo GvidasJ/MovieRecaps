@@ -484,6 +484,80 @@ def make_piece(raw: str | os.PathLike, name: str, out_dir: str | os.PathLike, sp
     return info
 
 
+def make_joined_piece(media: str | os.PathLike, name: str, out_dir: str | os.PathLike, parts: list,
+                      fps: Any, project: str | os.PathLike | None = None, topaz_on: str = "",
+                      progress: Callable[[float, str], None] | None = None) -> dict:
+    """21 Dec (Patrick Jane: clips all over a 43.5 min episode -- the piece from the first clip to the last was the
+    whole episode): a piece of ONLY the played parts, cut out and joined. ``parts``: [(first frame, frame after the
+    last)] in ``media``'s frames, in order. Each part is encoded on its own (near lossless, exactly its frames, the
+    same settings), then all are joined by stream copy into <name>_TOENHANCE.mp4. Its json (what the enhancing
+    computer reads) says the parts in the JOINED file's frames ("ranges": back to back), so Topaz makes each part
+    exactly ``range_out_frames`` frames -- the same enhanced file as a long piece with those ranges, which is what
+    the project keeps (enhance_swap maps the clips onto it). Raises EnhanceError (plain words)."""
+    from match_cuts import excerpt as X
+    from match_cuts.common import ffmpeg_bin
+    if topaz_refused(project):
+        raise EnhanceError(f"not sent: {NO_TOPAZ_TEXT}")
+    say = progress or (lambda share, text: None)
+    media, fr = Path(media), Fraction(str(fps))
+    nm = names(out_dir, name)
+    parts = [(int(a), int(b)) for a, b in parts if int(b) > int(a)]
+    total = sum(b - a for a, b in parts)
+    if not parts or fr <= 0:
+        raise EnhanceError("no played parts to send")
+    if total / float(fr) > MAX_SEND_S:
+        raise EnhanceError(f"{TOO_LONG_TEXT}: the edit plays {_clock(total / float(fr))} -- more than "
+                           f"{_clock(MAX_SEND_S)}")
+    st = _probe_raw(media)
+    t0 = time.perf_counter()
+    Path(out_dir).mkdir(parents=True, exist_ok=True)
+    for f in nm.all():
+        f.unlink(missing_ok=True)
+    files = [nm.piece.with_name(f"{nm.name}_TOENHANCE.j{k + 1}.part.mp4") for k in range(len(parts))]
+    lst = nm.piece.with_name(f"{nm.name}_TOENHANCE.join.txt")
+    tmp = nm.piece.with_name(nm.piece.stem + ".part" + nm.piece.suffix)
+    try:
+        for k, ((a, b), f) in enumerate(zip(parts, files)):
+            say(0.1 + 0.8 * k / len(parts), f"cutting played part {k + 1} of {len(parts)}")
+            r = _run([ffmpeg_bin(), "-hide_banner", "-v", "error", "-nostdin", "-y",
+                      "-ss", f"{max(0.0, float(Fraction(a) / fr) - 0.0002):.6f}", "-i", str(media),
+                      "-frames:v", str(b - a), "-map", "0:v:0", "-an", "-vf", f"fps={fr}",
+                      "-c:v", "libx264", "-preset", "fast", "-crf", "10", "-pix_fmt", "yuv420p", "-bf", "0",
+                      "-map_metadata", "-1", "-f", "mp4", str(f)])
+            n = X._frames_in(f) if f.is_file() else 0                             # noqa: SLF001
+            if r.returncode != 0 or n != b - a:
+                raise EnhanceError(f"played part {k + 1} could not be cut ({n} frames, not {b - a}): "
+                                   f"{(r.stderr or '').strip()[-200:]}")
+        lst.write_text("".join(f"file '{f.name}'\n" for f in files), encoding="utf-8")
+        r = _run([ffmpeg_bin(), "-hide_banner", "-v", "error", "-nostdin", "-y", "-f", "concat", "-safe", "0",
+                  "-i", str(lst), "-map", "0:v:0", "-c", "copy", "-map_metadata", "-1", "-movflags", "+faststart",
+                  "-f", "mp4", str(tmp)])
+        n = X._frames_in(tmp) if tmp.is_file() else 0                             # noqa: SLF001
+        if r.returncode != 0 or n != total:
+            raise EnhanceError(f"the played parts could not be joined ({n} frames, not {total}): "
+                               f"{(r.stderr or '').strip()[-200:]}")
+        os.replace(tmp, nm.piece)
+    finally:
+        for f in files + [lst, tmp]:
+            f.unlink(missing_ok=True)
+    ranges, at = [], 0
+    for a, b in parts:
+        ranges.append([at, at + b - a])
+        at += b - a
+    info = {"project": safe_name(name), "project_folder": str(project or ""), "computer": M.host(),
+            "raw": os.path.abspath(str(media)), "raw_name": media.name, "start_frame": 0, "start_s": 0.0,
+            "frames": int(total), "fps": str(fr), "duration": round(total / float(fr), 6),
+            "width": st["width"], "height": st["height"], "raw_duration": round(float(st["duration"] or 0.0), 3),
+            "bytes": int(nm.piece.stat().st_size), "check": None, "made": time.time(),
+            "seconds": round(time.perf_counter() - t0, 1), "encoded": True, "joined": True,
+            "why_encoded": "only the played parts, cut out and joined", "topaz_on": topaz_on,
+            "ranges": ranges, "joined_from": [[a, b] for a, b in parts],
+            "where": f"{len(parts)} played parts, {_clock(total / float(fr))} in all"}
+    _write_json(nm.info, info)
+    say(1.0, f"the piece ({info['where']}) is in the Enhance folder")
+    return info
+
+
 def _encoded_piece(raw: Path, places: list[float], max_s: float, nm: "Names", name: str, project: Any,
                    why_not_copy: str, t0: float, say: Callable[[float, str], None], topaz_on: str,
                    win: float, intra: bool = False) -> dict:
@@ -2579,6 +2653,8 @@ def enhance_one(nm: Names, token: str, tz: Topaz | None = None, job: Job | None 
                 enhance_parts(nm, info, tz, prog, stop, scale)
                 done_parts = True
             except PartsError as e:                      # a part did not start on its frame, the join failed ...:
+                if info.get("joined"):                   # 21 Dec: a piece of joined parts has no "whole" to fall
+                    raise EnhanceError(f"the parts could not be used ({e})") from e     # back on: a failed try
                 job.note = f"the parts could not be used ({e}) -- the whole piece instead"    # the whole piece
                 nm.part.unlink(missing_ok=True)
                 try:                                     # 20 Nov (The Worst Employee In Key and Peele: the app was

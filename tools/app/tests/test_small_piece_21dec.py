@@ -39,17 +39,59 @@ def _spread(tmp_path, monkeypatch, every):
     return p, made
 
 
-def test_clips_spread_over_the_episode_send_no_piece_and_the_row_says_why(tmp_path, monkeypatch, zips):
-    # one clip at 2:00, one at 31:00 (the episode's frames at 24 fps)
+def test_clips_spread_over_the_episode_send_only_their_played_parts(tmp_path, monkeypatch, zips):
+    """21 Dec (second hour): one clip at 2:00, one at 31:00 -- the piece holds only the two played parts, joined; the
+    project keeps them as ranges of the long stretch (the swap maps every clip as before)."""
     p, made = _spread(tmp_path, monkeypatch, [(2 * 60 * 24, 2 * 60 * 24 + 48), (31 * 60 * 24, 31 * 60 * 24 + 48)])
+    joined = []
+
+    def fake_joined(media, name, folder, parts, fps, **k):
+        joined.append(parts)
+        n = sum(b - a for a, b in parts)
+        return {"frames": n, "fps": str(fps), "duration": n / float(fps), "width": 1920, "height": 1080,
+                "joined": True, "where": "2 played parts"}
+    monkeypatch.setattr(E, "make_joined_piece", fake_joined)
     r = ES.cover_all(p.folder)
-    assert not r["ok"] and E.TOO_LONG_TEXT in r["why"], r
-    assert made == []                                                  # nothing went to Topaz
+    assert r["ok"] and r["clips"] == 2, r
+    assert made == []                                                  # never the long stretch
+    parts = joined[0]
+    assert len(parts) == 2 and sum(b - a for a, b in parts) / 24 < 30  # 2 s each + 1 s around + 10 s at the ends
+    assert parts[0][1] < 3 * 60 * 24 and parts[1][0] > 30 * 60 * 24
+    rec = PJ.load(p.folder).data["enhance"]
+    info = rec["piece"]
+    assert rec["state"] == "sent" and info["joined"] and len(info["ranges"]) == 2
+    S = info["start_frame"]
+    assert [[S + a, S + b] for a, b in info["ranges"]] == [list(x) for x in parts]   # the same frames, both ways
+    assert info["frames"] / 24 > 28 * 60                               # the stretch the ranges are counted in
+
+
+def test_played_parts_over_3_minutes_are_not_sent_and_the_row_says_why(tmp_path, monkeypatch, zips):
+    every = [(k * 60 * 24, k * 60 * 24 + 20 * 24) for k in range(2, 32, 3)]   # 10 clips of 20 s: 3:40 played
+    p, made = _spread(tmp_path, monkeypatch, every)
+    monkeypatch.setattr(E, "make_joined_piece", lambda *a, **k: made.append(a))
+    r = ES.cover_all(p.folder)
+    assert not r["ok"] and E.TOO_LONG_TEXT in r["why"] and "the edit plays" in r["why"], r
+    assert made == []
     rec = PJ.load(p.folder).data["enhance"]
     assert rec["state"] == "skipped" and E.TOO_LONG_TEXT in rec["why"] and not rec.get("after_edit")
-    assert "29:" in rec["why"] and "3:00" in rec["why"]                # how long, and the limit
-    assert zips == [p.folder]                                          # the video finishes on the normal RAW
+    assert zips == [p.folder]
     assert not E._resend_wanted(PJ.load(p.folder), rec)                # noqa: SLF001 - the sweep does not retry it
+
+
+def test_make_joined_piece_cuts_exactly_the_played_frames(tmp_path):
+    """A real (small) video: two parts cut out and joined -- exactly their frames, back to back in the json."""
+    import subprocess
+    from match_cuts import excerpt as X
+    from match_cuts.common import ffmpeg_bin
+    src = tmp_path / "raw.mp4"
+    subprocess.run([ffmpeg_bin(), "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:d=20",
+                    "-c:v", "libx264", "-g", "48", "-pix_fmt", "yuv420p", str(src)], check=True)
+    info = E.make_joined_piece(src, "j_all", tmp_path / "Enhance", [(24, 72), (240, 300)], "24")
+    nm = E.names(tmp_path / "Enhance", "j_all")
+    assert X._frames_in(nm.piece) == 108 == info["frames"]            # noqa: SLF001
+    assert info["ranges"] == [[0, 48], [48, 108]] and info["joined"]
+    assert E.read_info(nm.info)["ranges"] == [[0, 48], [48, 108]]
+    assert sorted(f.name for f in nm.folder.iterdir()) == sorted([nm.piece.name, nm.info.name])   # no left-overs
 
 
 def test_clips_close_together_still_go(tmp_path, monkeypatch, zips):

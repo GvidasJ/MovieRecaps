@@ -335,7 +335,7 @@ SEND_LOCK_STALE_S = 30 * 60
 
 def play_ranges(every: list[tuple[int, int]], fps: Fraction, start: int, frames: int,
                 outer_s: float | None = None, min_saved_s: float | None = None,
-                min_saved: float | None = None) -> list[list[int]]:
+                min_saved: float | None = None, max_ranges: int | None = None) -> list[list[int]]:
     """18 Nov (The Best Business Idea In Key and Peele (2): 57 s of clips spread over 3:04 of the RAW -- Topaz enhanced
     a 3:24 piece, about an hour, of which the edit plays under a third): the parts of the piece the edit plays, as
     [first frame, frame after the last] in the PIECE's own frames -- COVER_MARGIN_S before the first clip and after
@@ -364,7 +364,7 @@ def play_ranges(every: list[tuple[int, int]], fps: Fraction, start: int, frames:
             out[-1][1] = max(out[-1][1], b)
         else:
             out.append([a, b])
-    while len(out) > MAX_RANGES:                           # too many parts: the two nearest are joined
+    while len(out) > (max_ranges or MAX_RANGES):                           # too many parts: the two nearest are joined
         i = min(range(len(out) - 1), key=lambda j: out[j + 1][0] - out[j][1])
         out[i][1] = out[i + 1][1]
         del out[i + 1]
@@ -541,12 +541,14 @@ def _cover_all(project, say=None) -> dict:
         margin = COMP_MARGIN_S if comp else COVER_MARGIN_S                  # (5 Dec: a compilation part: 1 s)
         a_s = max(0.0, float(Fraction(lo - off) / fps) - margin)           # 17 Nov (your call): 10 s before the
         b_s = float(Fraction(hi - off) / fps) + margin                     #   first clip and after the last (was 1 s)
+        joined = None
         if b_s - a_s + 2.0 > E.MAX_SEND_S:               # 21 Dec: never a piece over 3 min (Patrick Jane: the whole
-            why = E.too_long_why(b_s - a_s)              #   episode, over 5 GB) -- not sent; the row says why
-            PJ.load(project).update(enhance={"state": "skipped", "why": why, "after_edit": None,
-                                             "too_long": round(b_s - a_s, 1)})
-            zip_when_done(project)
-            return {"ok": False, "why": why}
+            joined = _joined_plan(o, fps, off, a_s, b_s)  #   episode, over 5 GB) -- only the played parts, joined
+            if isinstance(joined, str):                  #   (the 3 min count their footage); else not sent
+                PJ.load(project).update(enhance={"state": "skipped", "why": joined, "after_edit": None,
+                                                 "too_long": round(b_s - a_s, 1)})
+                zip_when_done(project)
+                return {"ok": False, "why": joined}
         p = PJ.load(project)
         old = str(rec.get("name") or E.safe_name(Path(p.folder).name))
         name = E.safe_name(Path(p.folder).name) + "_all"
@@ -568,6 +570,9 @@ def _cover_all(project, say=None) -> dict:
             want_parts = True                            # 5 Dec: a compilation's piece: only the played parts
         if E.topaz_refused(p.folder):                   # 21 Dec: asked again right before the piece is made
             return {"ok": True, "why": E.NO_TOPAZ_TEXT, "clips": 0}
+        if joined is not None:
+            return _send_joined(p, rec, o, joined, name, old, folder, fps, off, groups, tries, kind, want_parts,
+                                first, say)
         info = E.make_piece(media, name, folder, (a_s, b_s), project=p.folder,
                             topaz_on=str((rec.get("piece") or {}).get("topaz_on") or rec.get("topaz_on") or ""),
                             progress=(lambda s, t: say(s, t)) if say else None, way=kind)
@@ -611,6 +616,63 @@ def _cover_all(project, say=None) -> dict:
                 "way": "" if first else E.way_text(*made)}
     except Exception as e:  # noqa: BLE001 - the edit stays as it is (the clips outside keep the normal RAW)
         return {"ok": False, "why": f"{type(e).__name__}: {e}"}
+
+
+JOINED_MAX_RANGES = 200                  # 21 Dec: a joined piece may have this many played parts
+
+
+def _joined_plan(o: dict, fps: Fraction, off: int, a_s: float, b_s: float):
+    """21 Dec: the played parts of a stretch longer than the 3 min a piece may be: {start, frames, ranges, foot}
+    (start / frames: the stretch in the movie's frames; ranges: play_ranges in its frames) -- or why it cannot be
+    sent (plain words)."""
+    from . import enhance as E
+    if o.get("rates") != {Fraction(E.OUT_FPS)}:
+        return E.too_long_why(b_s - a_s) + " (the sequence is not 60 fps, so its played parts can not go alone)"
+    f0, f1 = int(math.floor(a_s * float(fps))), int(math.ceil(b_s * float(fps)))
+    start, frames = f0 + off, f1 - f0
+    ranges = play_ranges(o["every"], fps, start, frames, max_ranges=JOINED_MAX_RANGES)
+    if not ranges:
+        return E.too_long_why(b_s - a_s)
+    foot = sum(b - a for a, b in ranges) / float(fps)
+    if foot > E.MAX_SEND_S:
+        return (f"{E.TOO_LONG_TEXT}: the edit plays {E._clock(foot)} of the RAW (its played parts, +-1 s), a Topaz "  # noqa: SLF001
+                f"piece is at most {E._clock(E.MAX_SEND_S)} -- not sent, the normal RAW stays")             # noqa: SLF001
+    return {"start": start, "frames": frames, "ranges": ranges, "foot": foot}
+
+
+def _send_joined(p, rec, o, plan, name, old, folder, fps, off, groups, tries, kind, want_parts, first, say) -> dict:
+    """21 Dec: the piece of only the played parts (enhance.make_joined_piece) goes to Topaz. The project keeps it
+    as a long piece with ranges ("joined": True): the enhanced file is laid out exactly so, and swap_in / outside map
+    every clip onto it as before."""
+    from . import enhance as E
+    S, F, ranges = int(plan["start"]), int(plan["frames"]), plan["ranges"]
+    w = E.make_joined_piece(o["media"], name, folder, [(S - off + a, S - off + b) for a, b in ranges], fps,
+                            project=p.folder,
+                            topaz_on=str((rec.get("piece") or {}).get("topaz_on") or rec.get("topaz_on") or ""),
+                            progress=(lambda s, t: say(s, t)) if say else None)
+    info = dict(w, start_frame=S, start_s=round(float(Fraction(S) / fps), 6), frames=F,
+                duration=round(F / float(fps), 6), ranges=[list(r) for r in ranges],
+                joined_frames=int(w["frames"]),
+                ranges_text=f"{len(ranges)} parts, {E._clock(plan['foot'])} of the "           # noqa: SLF001
+                            f"{E._clock(F / float(fps))} between the first clip and the last, sent alone")  # noqa: SLF001
+    if off or groups:
+        info["units"] = "movie"
+    lk = E.read_lock(E.names(folder, old).lock)
+    if old != name and (lk is None or E.lock_stale(E.names(folder, old).lock)):
+        E.clear(folder, old)
+    made = (E.ENCODED, True)
+    tries.append({"n": len(tries) + 1, "piece": name, "sent": time.time(), "asked": [kind, want_parts],
+                  "way": list(made), "text": "only the played parts, cut out and joined"})
+    p.update(enhance={"name": name, "folder": str(folder), "state": "sent", "sent": time.time(),
+                      "where": info.get("where"), "piece": info, "swapped": None, "swap": None, "used": None,
+                      "text": None, "file": None, "why": None, "after_edit": None, "tries": tries,
+                      "way": "only the played parts, cut out and joined", "swap_failed": None, "swap_check": None,
+                      "too_long": None,
+                      "redos": int(rec.get("redos") or 0) + (0 if rec.get("after_edit") else 1),
+                      "redo": None if rec.get("after_edit") else
+                      f"{len(o['need'])} clip(s) were not enhanced: a piece with all of them again"})
+    return {"ok": True, "why": "", "clips": len(o["need"]), "where": info.get("where"),
+            "way": "" if first else "only the played parts, cut out and joined"}
 
 
 def swap_in(project, do_check: bool = True) -> dict:
