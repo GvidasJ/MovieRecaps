@@ -112,6 +112,40 @@ For Gvidas. All 5 jobs are done, tested, committed and pushed (branch `claude/ne
   parts, parts_failed, parts_seek, enhance_run20, compilation_5dec, swap_ends, no_topaz) -- 107 passed.
 - Not proven with the **real** Topaz (it would take too long on the laptop). The first real one: watch its row.
 
+## Third half hour: no terminal windows, nothing to select again after a restart
+
+### No terminal windows, ever
+- Why they popped up: the app runs without a console (pythonw), so every console program it started -- ffmpeg,
+  ffprobe, Topaz, yt-dlp, git, nvidia-smi, PowerShell, cmd, the python helpers -- got its own new window (Windows
+  Terminal on this laptop).
+- Now there is **one helper** (`tools/match_cuts/match_cuts/no_window.py`). It hooks Python's own way of starting a
+  program (`subprocess.Popen`, which `run`, `check_output` and libraries like yt-dlp all use), so **every** child is
+  started with "no window" and a hidden start-up. It switches on as soon as the app or the tool is loaded, so nothing
+  can forget it. Explorer and Premiere (opened on purpose) get no console but keep their own window.
+- The desktop shortcut already points to `pythonw.exe` (checked on this laptop). New: if the app is ever started with
+  the console `python.exe`, it starts itself again with `pythonw.exe` and the console one closes.
+- A test (`test_no_window_21dec.py`) reads all the code: no `os.system` / `os.popen` / new-console flag anywhere, and
+  every script outside the two packages that starts a program must switch the helper on. A new call cannot skip it.
+- Not seen with my own eyes (I cannot see the screen): open the app once and tell me if any window still flashes.
+
+### Nothing to select again after a restart
+- What was wrong: the Match cuts queue wrote its rows only when the app **closed normally**. If the app was killed
+  (a crash, the PC off), every change since it opened was lost. A video being made at that moment came back as FAIL
+  with "Try again".
+- Now:
+  - the queue writes its rows **as soon as one changes** (looked at every 2 s);
+  - a video that was being made when the app was killed waits first in the queue, and **the queue starts by
+    itself** 3 s after the app opens (no question asked);
+  - a paused video stays paused (Resume is still yours to press, as before);
+  - New video rows were already written at every change; now, when they come back, they also read their Topaz state
+    from `project.json` (which every button writes at once): a piece with Topaz ("Topaz again") is watched and taken
+    back by itself, "No Topaz" stays (its row shows "Topaz again"), "Topaz comes after the edit" stays.
+- Test (`test_restart_21dec.py`): states changed, the app **killed** (no normal close), opened again, every row
+  checked -- and the queue started by itself. One old test (run 18) that expected "FAIL + Try again" after a kill now
+  expects the new way.
+- Tests run: no_window, single, core, crash_log, match_cuts test_cli; restart, rows_keep_run18, no_topaz (both),
+  pause_night15, queue_day12, queue_ui, one_at_a_time, newvideo_ui, captions_missing -- all passed.
+
 ## Rules kept
 Nothing of yours was deleted or changed: no project, video, zip or .prproj touched. I only read the Patrick Jane and
 Frank projects' logs. All tests ran on temp folders. No API keys written, no logins.
