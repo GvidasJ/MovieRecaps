@@ -52,7 +52,7 @@ def test_the_retry_ladder_sends_nothing_and_the_state_goes_back_to_off(tmp_path,
     p = _crashed_after_no_topaz(tmp_path)
     called = []
     monkeypatch.setattr(ES, "_cover_all", lambda *a, **k: called.append(a) or {"ok": True, "clips": 3})
-    r = E._again(p.folder, "Topaz could not enhance it: code 3221225477")      # noqa: SLF001
+    r = E._gave_up(p.folder, "Topaz could not enhance it: code 3221225477")      # noqa: SLF001
     assert r["state"] == "failed" and E.NO_TOPAZ_TEXT in r["why"]
     assert called == [] and no_send == []
     assert PJ.load(p.folder).data["enhance"]["state"] == "off"
@@ -94,9 +94,7 @@ def test_the_sweep_does_not_send_it_again(tmp_path, no_send, monkeypatch):
     p = _crashed_after_no_topaz(tmp_path)
     called = []
     monkeypatch.setattr(ES, "cover_all", lambda *a, **k: called.append(a) or {"ok": True, "clips": 1})
-    assert not E._resend_wanted(p, p.data["enhance"])                          # noqa: SLF001
-    assert not E._resend(p, p.data["enhance"])                                 # noqa: SLF001
-    assert E.sweep([tmp_path / "projects"]) == [] or called == []
+    assert E.sweep([tmp_path / "projects"]) == []
     assert called == []
 
 

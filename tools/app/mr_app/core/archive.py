@@ -421,6 +421,9 @@ def _has_edit(data: dict, folder: Path) -> bool:
     return (run_dir_of(folder, ed) / "1_edit.xml").is_file()
 
 
+TOPAZ_KEEP_DAYS = 3.0
+
+
 def why_not(folder: Path, data: dict) -> str:
     """Why the project is left alone now ('' = it may be tidied)."""
     if _finished(data) is None and not (_uploaded(data) and _has_edit(data, folder)):
@@ -428,17 +431,14 @@ def why_not(folder: Path, data: dict) -> str:
     rec = data.get("enhance") if isinstance(data.get("enhance"), dict) else {}
     if rec.get("state") == "sent":
         return "its piece is with Topaz"
-    if rec.get("state") in ("skipped", "failed"):         # 17 Nov: never sent because of an error -- the round sends
-        try:                                              #   it again for 3 days (enhance._resend): the folder stays
-            from . import enhance as E                    # 18 Nov: also a piece whose Topaz failed and that could
-            from .enhance_swap import MAX_REDOS           #   not be sent again yet (it is, up to MAX_REDOS times)
+    if rec.get("state") in ("skipped", "failed"):         # 21 Dec: nothing sends it by itself any more, but "Topaz
+        try:                                              #   again" needs its RAW: the folder stays TOPAZ_KEEP_DAYS
+            from . import enhance as E
             why = str(rec.get("why") or "").lower()
             fin = _finished(data)
-            again = (E.sends() or bool(rec.get("after_edit"))) if rec.get("state") == "skipped" else \
-                int(rec.get("redos") or 0) < MAX_REDOS
             if why and not any(w in why for w in E._ON_PURPOSE) and fin is not None and \
-                    datetime.now().astimezone() - fin < timedelta(days=E.RESEND_DAYS) and again:   # noqa: SLF001
-                return "its piece goes to Topaz again"
+                    datetime.now().astimezone() - fin < timedelta(days=TOPAZ_KEEP_DAYS):           # noqa: SLF001
+                return "you may still press Topaz again"
         except Exception:  # noqa: BLE001
             pass
     try:

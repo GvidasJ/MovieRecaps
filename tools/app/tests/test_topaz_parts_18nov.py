@@ -248,7 +248,8 @@ def test_a_part_that_does_not_start_on_its_frame_means_the_whole_piece_and_the_s
     assert ES.cover_all(p.folder)["clips"] == 3
     rec = PJ.load(p.folder).data["enhance"]
     info = rec["piece"]
-    monkeypatch.setattr(E, "_part_starts_right", lambda *a, **k: "its first frame shows the piece's frame 409, not 408")
+    # (21 Dec: found BEFORE Topaz runs on a part -- the whole piece is then its one run)
+    monkeypatch.setattr(E, "_seek_lands_right", lambda *a, **k: "its first frame shows the piece's frame 409, not 408")
     job = E.Worker(Path(rec["folder"])).once()
     assert job.state == "done" and "the whole piece instead" in job.note
     nm = E.names(rec["folder"], rec["name"])
@@ -300,9 +301,10 @@ def test_no_parts_for_a_sequence_that_is_not_60_fps_or_a_piece_sent_again(tmp_pa
     rec = PJ.load(p.folder).data["enhance"]
     assert E.valid_ranges(rec["piece"])
     p.update(enhance={"state": "failed", "why": "Topaz could not enhance it: Topaz stopped (code 69)"})
-    assert ES.cover_all(p.folder)["clips"] == 3                                      # sent again: whole, as before
+    assert ES.cover_all(p.folder)["clips"] == 0                                      # 21 Dec: not by itself
+    assert E.topaz_again(p.folder)["ok"]                                              # you asked: whole, as before
     rec = PJ.load(p.folder).data["enhance"]
-    assert rec["redos"] == 1 and "ranges" not in rec["piece"]
+    assert rec["state"] == "sent" and "ranges" not in rec["piece"]
     assert rec["piece"].get("encoded")                     # 19 Nov: ... and made another way (test_retry_19nov.py)
 
 

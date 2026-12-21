@@ -54,6 +54,7 @@ def test_a_new_piece_says_its_start_in_the_movies_frames(tmp_path):
     enh = tmp_path / "Enhance"
     _sent(p, enh, start=K0 + 100, frames=240)                        # frames 100-340 of the piece: v1 is outside
     assert ES.outside(p.folder)["need"] == [(K0 + 330, K0 + 400)]
+    p.update(enhance={"asked_again": 1.0})                           # (21 Dec: a second piece only when you ask)
     r = ES.cover_all(p.folder)
     assert r["ok"] and r["clips"] == 1, r
     info = PJ.load(p.folder).data["enhance"]["piece"]
@@ -85,7 +86,7 @@ def test_topaz_after_the_edit_gets_exactly_what_the_edit_plays(tmp_path, monkeyp
     r = ES.cover_all(p.folder)
     assert r["ok"] and r["clips"] == 2, r
     rec = PJ.load(p.folder).data["enhance"]
-    assert rec["state"] == "sent" and not rec.get("redos") and rec.get("redo") is None and not rec.get("after_edit")
+    assert rec["state"] == "sent" and rec["topaz_ran"] and not rec.get("after_edit")
     info = rec["piece"]
     assert info["topaz_on"] == "pc"
     assert info["start_frame"] <= 120 and info["start_frame"] + info["frames"] >= 400

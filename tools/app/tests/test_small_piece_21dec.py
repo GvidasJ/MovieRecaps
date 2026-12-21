@@ -75,7 +75,7 @@ def test_played_parts_over_3_minutes_are_not_sent_and_the_row_says_why(tmp_path,
     rec = PJ.load(p.folder).data["enhance"]
     assert rec["state"] == "skipped" and E.TOO_LONG_TEXT in rec["why"] and not rec.get("after_edit")
     assert zips == [p.folder]
-    assert not E._resend_wanted(PJ.load(p.folder), rec)                # noqa: SLF001 - the sweep does not retry it
+    assert E.sweep([p.folder.parent]) == [] and made == []             # the sweep does not retry it
 
 
 def test_make_joined_piece_cuts_exactly_the_played_frames(tmp_path):

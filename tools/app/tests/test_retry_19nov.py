@@ -7,6 +7,7 @@ reason of the one before.
 * ``enhance.WAYS``: the RAW's own frames + only the played parts -> an encoded piece, whole -> the RAW's own frames,
   whole -> an encoded piece with every frame a keyframe, whole.
 * project.json's enhance "tries" + logs/topaz_failed.log: every try, how its piece was made, the full reason.
+* 21 Dec (your call): nothing goes again by itself -- each next way is made when you press "Topaz again".
 * A result whose picture does not line up with the edit (the swap's own check) is a failed try too -- before, the
   video simply kept the normal RAW."""
 from __future__ import annotations
@@ -40,7 +41,18 @@ def _fail(p, k: int) -> dict:
     nm.failed.write_text(f"Topaz stopped (code 69): Conversion failed!\n\n(the laptop X, 2026-11-19 10:0{k})\n\n"
                          f"Topaz's last lines:\n[tvai_up @ 01] reason number {k}\nConversion failed!\n",
                          encoding="utf-8")
-    return E.watch(p.folder)
+    r = E.watch(p.folder)
+    assert r["state"] == "failed" and "press Topaz again" in r["why"], r          # 21 Dec: one run, then it stops
+    assert E.waiting_pieces(Path(rec["folder"])) == [] and ES.cover_all(p.folder)["clips"] == 0
+    assert E.sweep([p.folder.parent]) == [] and _rec(p)["state"] == "failed"
+    return r
+
+
+def _ask(p) -> dict:
+    """"Topaz again" pressed."""
+    r = E.topaz_again(p.folder)
+    assert r["ok"] and r["text"] == "sent to Topaz again", r
+    return _rec(p)
 
 
 def _keyframes(path: Path) -> tuple[int, int]:
@@ -83,29 +95,26 @@ def test_each_try_after_a_failure_makes_the_piece_another_way_and_every_reason_i
     assert [(t["n"], t["asked"], t["way"]) for t in rec["tries"]] == [(1, ["copy", True], ["copy", True])]
     assert not rec["piece"].get("encoded") and len(E.valid_ranges(rec["piece"])) == 2
 
-    r = _fail(p, 1)                                                                   # ---- the 2nd try
-    assert r["state"] == "progress" and "made another way: an encoded piece, the whole piece" in r["text"], r
-    rec = _rec(p)
-    assert rec["state"] == "sent" and rec["redos"] == 1 and rec["way"] == "an encoded piece, the whole piece"
+    _fail(p, 1)
+    rec = _ask(p)                                                                     # ---- the 2nd try
+    assert rec["state"] == "sent" and rec["way"] == "an encoded piece, the whole piece"
     assert rec["piece"]["encoded"] and not rec["piece"].get("intra") and "ranges" not in rec["piece"]
     assert [t["way"] for t in rec["tries"]] == [["copy", True], ["encoded", False]]
     assert "code 69" in rec["tries"][0]["why"] and rec["tries"][0]["failed"] and "why" not in rec["tries"][1]
 
-    r = _fail(p, 2)                                                                   # ---- the 3rd try
-    assert "made another way: the RAW's own frames, the whole piece" in r["text"], r
-    rec = _rec(p)
-    assert not rec["piece"].get("encoded") and "ranges" not in rec["piece"] and rec["redos"] == 2
+    _fail(p, 2)
+    rec = _ask(p)                                                                     # ---- the 3rd try
+    assert not rec["piece"].get("encoded") and "ranges" not in rec["piece"]
     assert all(row["ssim"] > 0.999 for row in rec["piece"]["check"])                  # the RAW's own frames again
 
-    r = _fail(p, 3)                                                                   # ---- the 4th try
-    assert "made another way: an encoded piece, every frame a keyframe, the whole piece" in r["text"], r
-    rec = _rec(p)
-    assert rec["piece"]["encoded"] and rec["piece"]["intra"] and rec["redos"] == 3
+    _fail(p, 3)
+    rec = _ask(p)                                                                     # ---- the 4th try
+    assert rec["piece"]["encoded"] and rec["piece"]["intra"]
     keys, frames = _keyframes(E.names(rec["folder"], rec["name"]).piece)
     assert keys == frames == rec["piece"]["frames"]                                   # every frame is a keyframe
 
-    r = _fail(p, 4)                                                                   # ---- and then it stops
-    assert r["state"] == "failed" and "code 69" in r["why"], r
+    r = _fail(p, 4)
+    assert "code 69" in r["why"], r
     rec = _rec(p)
     assert rec["state"] == "failed" and E.waiting_pieces(Path(rec["folder"])) == []
     assert [t["way"] for t in rec["tries"]] == [["copy", True], ["encoded", False], ["copy", False], ["intra", False]]
@@ -121,7 +130,8 @@ def test_the_second_and_the_fourth_way_are_enhanced_and_every_clip_shows_its_own
         p = _edit(tmp_path / sub, movie, SPANS)
         assert ES.cover_all(p.folder)["clips"] == 3
         for k in range(fails):
-            assert _fail(p, k + 1)["state"] == "progress"
+            _fail(p, k + 1)
+            _ask(p)
         rec = _rec(p)
         assert rec["tries"][-1]["way"] == way
         job = E.Worker(Path(rec["folder"])).once()
@@ -143,9 +153,10 @@ def test_a_result_that_fails_its_check_goes_again_another_way_with_the_checks_nu
     subprocess.run([ffmpeg_bin(), "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=60:d=3",
                     "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(nm.enhanced)], check=True)
     r = E.watch(p.folder)                                                             # 3 s: not the piece, not its parts
-    assert r["state"] == "progress" and "made another way: an encoded piece, the whole piece" in r["text"], r
+    assert r["state"] == "failed" and "press Topaz again" in r["why"], r
+    assert not nm.enhanced.exists()                                                   # out of the line, but kept
+    assert (nm.folder / E.TO_DELETE / nm.enhanced.name).is_file()
     rec = _rec(p)
-    assert rec["piece"]["encoded"] and rec["redos"] == 1
     why = rec["tries"][0]["why"]
     assert "the enhanced piece is not right" in why and "3.000 s long" in why         # the full reason, not a word
     kept = (p.folder / "logs" / E.FAILURE_LOG).read_text(encoding="utf-8")
@@ -162,9 +173,10 @@ def test_a_picture_that_does_not_line_up_with_the_edit_is_a_failed_try_too(tmp_p
         "ok": False, "rows": [{"normal_frame": 660, "enhanced_frame": 150, "zncc": 0.12}],
         "why": "the enhanced frame 150 does not show the RAW's frame 660 (ZNCC 0.12)"})
     r = E.watch(p.folder)
-    assert r["state"] == "progress" and "does not line up" in r["text"] and "made another way" in r["text"], r
-    rec = _rec(p)
-    assert rec["state"] == "sent" and rec["redos"] == 1 and rec["piece"]["encoded"] and not rec.get("swap_failed")
+    assert r["state"] == "failed" and "does not line up" in r["why"], r
+    assert (p.folder / "enhance" / "raw_enhanced.mp4").is_file()                      # Topaz's work stays
+    rec = _ask(p)
+    assert rec["state"] == "sent" and rec["piece"]["encoded"] and not rec.get("swap_failed")
     assert "frame 150 does not show the RAW's frame 660" in rec["tries"][0]["why"]
     assert '"zncc": 0.12' in (p.folder / "logs" / E.FAILURE_LOG).read_text(encoding="utf-8")
     assert (p.folder / "edit" / "1_edit.xml").read_bytes() == before                  # the edit was not touched
@@ -181,8 +193,8 @@ def test_a_piece_that_was_removed_goes_again_made_the_same_way(tmp_path, movie, 
     rec = _rec(p)
     E.clear(rec["folder"], rec["name"])                                               # somebody emptied the folder
     r = E.watch(p.folder)
-    assert r["state"] == "progress" and "sent again" in r["text"], r
-    rec = _rec(p)
+    assert r["state"] == "failed", r
+    rec = _ask(p)
     assert rec["tries"][0]["same_way"] and "not in the Enhance folder" in rec["tries"][0]["why"]
     assert rec["tries"][1]["way"] == ["copy", True] and len(E.valid_ranges(rec["piece"])) == 2
 
@@ -191,7 +203,7 @@ def test_what_the_laptop_did_another_way_is_kept_also_when_it_worked_and_when_it
                                                                                         monkeypatch):
     p = _edit(tmp_path / "a", movie, SPANS)
     assert ES.cover_all(p.folder)["clips"] == 3
-    monkeypatch.setattr(E, "_part_starts_right", lambda *a, **k: "its first frame shows the piece's frame 361, not 360")
+    monkeypatch.setattr(E, "_seek_lands_right", lambda *a, **k: "its first frame shows the piece's frame 361, not 360")
     job = E.Worker(Path(_rec(p)["folder"])).once()
     assert job.state == "done" and "the parts could not be used" in job.note
     assert E.watch(p.folder).get("swapped")
@@ -205,7 +217,7 @@ def test_what_the_laptop_did_another_way_is_kept_also_when_it_worked_and_when_it
     nm.failed.write_text("Topaz's result is not right: it is 59.940 fps, not 60\n\n(the laptop X)\n\nbefore that: "
                          "the parts could not be used (part 1: x) -- the whole piece instead\n", encoding="utf-8")
     r = E.watch(p.folder)
-    assert "made another way: an encoded piece, the whole piece" in r["text"], r
-    rec = _rec(p)
+    assert r["state"] == "failed", r
+    rec = _ask(p)
     assert rec["tries"][0]["also"] == ["copy", False]                                 # parts AND whole were tried
     assert E.next_way(rec["tries"][:1] + [dict(rec["tries"][1], why="x")]) == (E.INTRA, False)

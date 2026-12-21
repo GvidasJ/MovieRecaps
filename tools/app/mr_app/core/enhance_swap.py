@@ -36,8 +36,8 @@ from pathlib import Path
 NORMAL_XML = "1_edit_normal.xml"
 CHECK_MIN = 0.55                    # the mapped frame's correlation with the normal RAW's (gray, 160 px) at least
 CHECK_MARGIN = 0.02                 # ... and not worse than half a second before / after by more than this
-MAX_REDOS = 3                       # 7 Nov: a video's piece goes to Topaz again at most this often (a failure, clips
-                                    #   left on the normal RAW) -- your call: no normal RAW in the timeline
+ONE_RUN_TEXT = "Topaz had its one run for this video -- press Topaz again for another"      # 21 Dec (your call)
+LEFT_TEXT = "stay on the normal RAW"   # (swap_in's text: clips the piece does not have; the row's Topaz again looks)
 
 
 def _rate(el) -> Fraction | None:
@@ -450,11 +450,32 @@ def _was_ranged(folder) -> bool:
     return bool((d.get("enhanced") or {}).get("ranged")) if isinstance(d.get("enhanced"), dict) else False
 
 
+def had_its_run(rec: dict | None) -> bool:
+    """21 Dec: a piece of this video went to Topaz already (whatever became of it)."""
+    rec = rec or {}
+    return bool(rec.get("tries") or rec.get("topaz_ran") or rec.get("sent")
+                or rec.get("state") in ("sent", "late", "used", "failed"))
+
+
+def not_sent(project, why: str) -> None:
+    """21 Dec: the finished edit's piece could not be sent (the Enhance folder offline, no RAW ...): its record says
+    why, for the row. Nothing sends it later by itself."""
+    try:
+        from . import projects as PJ
+        p = PJ.load(project)
+        rec = p.data.get("enhance") if isinstance(p.data.get("enhance"), dict) else {}
+        if rec.get("state") == "skipped" and not rec.get("no_topaz") and not p.data.get("compilation_part") and \
+                edit_made(p.folder, (p.data.get("steps") or {}).get("edit")):
+            p.update(enhance={"why": str(why), "after_edit": None, "asked_again": None, "send_failed": True})
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def cover_all(project, say=None) -> dict:
-    """7 Nov: when clips of the finished edit lie outside the piece Topaz has, a new piece goes to Topaz instead --
-    from the first frame to the last one the edit plays (the old piece with them, 1 s more each side), cut from the
-    file the edit plays; the old piece leaves the line when nobody enhances it yet. The swap then puts the enhanced
-    picture on every clip. {ok, why, clips} -- never raises."""
+    """The video's ONE piece goes to Topaz: from the first frame to the last one the finished edit plays, cut from the
+    file the edit plays. {ok, why, clips} -- never raises. The only function that sends a piece, so the rule is here
+    (21 Dec, your call: The Smoothest Undercover Agent went 4 times): a video that had its run is not sent again,
+    whoever asks -- only after "Topaz again" (enhance.topaz_again: "asked_again")."""
     from . import enhance as E
     from . import projects as PJ
     lock = _send_lock(project)
@@ -462,7 +483,10 @@ def cover_all(project, say=None) -> dict:
         return {"ok": True, "why": "another run is making this video's Topaz piece now", "clips": 0}
     stop, say = _size_watch(project, say) if say else (None, say)    # 21 Dec: the row says how far the cut is
     try:
-        return _cover_all(project, say)
+        r = _cover_all(project, say)
+        if not r.get("ok"):
+            not_sent(project, str(r.get("why") or ""))
+        return r
     finally:
         if stop is not None:
             stop.set()
@@ -550,6 +574,9 @@ def _cover_all(project, say=None) -> dict:
         comp = bool(PJ.load(project).data.get("compilation_part"))
         if comp and _piece_alive(PJ.load(project).data.get("enhance") or {}):
             return {"ok": True, "why": "its one piece is with Topaz", "clips": 0}
+        had = PJ.load(project).data.get("enhance")
+        if isinstance(had, dict) and had_its_run(had) and not had.get("asked_again"):
+            return {"ok": not comp, "why": ONE_RUN_TEXT, "clips": 0}      # (a compilation's part goes on without)
         o = outside(project)
         if not o or not o["need"]:
             return {"ok": True, "why": "every clip is in the enhanced piece" if o else "nothing to look at", "clips": 0}
@@ -557,12 +584,11 @@ def _cover_all(project, say=None) -> dict:
         if media is None or not Path(media).is_file():
             return {"ok": False, "why": "the RAW the edit plays is not here to cut a new piece from"}
         rec = o["rec"]
-        if int(rec.get("redos") or 0) >= MAX_REDOS:
-            return {"ok": False, "why": f"Topaz was tried {MAX_REDOS} times for this video"}
         if rec.get("state") == "skipped":               # never sent: only when this computer sends to Topaz
             from . import enhance as E0
             from . import settings as S0
-            if not rec.get("after_edit") and not E0.sends(S0.load()):     # (17 Nov: after_edit -- its row sends)
+            if not rec.get("after_edit") and not rec.get("asked_again") and not E0.sends(S0.load()):   # (17 Nov:
+                #                                                           after_edit -- its row sends)
                 return {"ok": False, "why": "sending to Topaz is off in Settings"}
         fps, groups = o["fps"], o["groups"]
         lo = min(a for a, _b in o["every"])              # 8 Nov: from the edit's first clip to its last -- not the
@@ -649,9 +675,7 @@ def _cover_all(project, say=None) -> dict:
                           "where": info.get("where"), "piece": info, "swapped": None, "swap": None, "used": None,
                           "text": None, "file": None, "why": None, "after_edit": None, "tries": tries,
                           "way": E.way_text(*made), "swap_failed": None, "swap_check": None,
-                          "redos": int(rec.get("redos") or 0) + (0 if rec.get("after_edit") else 1),
-                          "redo": None if rec.get("after_edit") else
-                          f"{len(o['need'])} clip(s) were not enhanced: a piece with all of them again"})
+                          "topaz_ran": True, "asked_again": None, "send_failed": None})
         return {"ok": True, "why": "", "clips": len(o["need"]), "where": info.get("where"),
                 "way": "" if first else E.way_text(*made)}
     except Exception as e:  # noqa: BLE001 - the edit stays as it is (the clips outside keep the normal RAW)
@@ -669,6 +693,12 @@ def _joined_plan(o: dict, fps: Fraction, off: int, a_s: float, b_s: float):
     if o.get("rates") != {Fraction(E.OUT_FPS)}:
         return E.too_long_why(b_s - a_s) + " (the sequence is not 60 fps, so its played parts can not go alone)"
     f0, f1 = int(math.floor(a_s * float(fps))), int(math.ceil(b_s * float(fps)))
+    try:                                                 # the 10 s after the last clip end with the file: frames it
+        from match_cuts import excerpt as X              #   does not have could not be cut, and nothing was sent
+        have = X._frames_in(o["media"])                                                      # noqa: SLF001
+    except Exception:  # noqa: BLE001 - not known: as before
+        have = 0
+    f1 = min(f1, have) if have > f0 else f1
     start, frames = f0 + off, f1 - f0
     ranges = play_ranges(o["every"], fps, start, frames, max_ranges=JOINED_MAX_RANGES)
     if not ranges:
@@ -708,9 +738,7 @@ def _send_joined(p, rec, o, plan, name, old, folder, fps, off, groups, tries, ki
                       "text": None, "file": None, "why": None, "after_edit": None, "tries": tries,
                       "way": "only the played parts, cut out and joined", "swap_failed": None, "swap_check": None,
                       "too_long": None,
-                      "redos": int(rec.get("redos") or 0) + (0 if rec.get("after_edit") else 1),
-                      "redo": None if rec.get("after_edit") else
-                      f"{len(o['need'])} clip(s) were not enhanced: a piece with all of them again"})
+                      "topaz_ran": True, "asked_again": None, "send_failed": None})
     return {"ok": True, "why": "", "clips": len(o["need"]), "where": info.get("where"),
             "way": "" if first else "only the played parts, cut out and joined"}
 
@@ -760,6 +788,9 @@ def swap_in(project, do_check: bool = True) -> dict:
         # 18 Nov: an enhanced file that holds only the played parts of the piece (play_ranges; its check says
         # "ranged") -- each part (the movie's frames a..b) starts at its own 60 fps frame ``at`` of the file
         parts = [(start + a, start + b, at) for a, b, at in segments(info)] if chk.get("ranged") else []
+        if parts and chk.get("joined_whole"):              # 21 Dec: the joined parts were enhanced in one go
+            from .enhance import joined_whole_at
+            parts = [(a, b, at) for (a, b, _n), at in zip(parts, joined_whole_at(info))]
         normal_media = _media(root, "file-raw")
         raw_def = next((copy.deepcopy(f) for f in root.iter("file") if f.get("id") == "file-raw"
                         and f.find("pathurl") is not None), None)
@@ -858,7 +889,7 @@ def swap_in(project, do_check: bool = True) -> dict:
                         lims.append((0, enh_frames))
                     else:
                         later = [x[2] for x in parts if x[2] > part[2]]
-                        lims.append((int(part[2]), int(min(later)) if later else enh_frames))
+                        lims.append((math.ceil(part[2]), int(min(later)) if later else enh_frames))
                 shifts, left = _fit_ends(plan, normal_media, raw_fps, enh, lims)
                 plan = [pl if not shifts.get(i) else (pl[0], pl[1] + shifts[i], pl[2] + shifts[i], *pl[3:])
                         for i, pl in enumerate(plan)]
@@ -928,6 +959,8 @@ def swap_in(project, do_check: bool = True) -> dict:
         text = (f"enhanced: {width}x{height}, {OUT_FPS} fps -- {len(plan)} of {len(plan) + kept} V1 clips play it "
                 f"(matched on the normal RAW" + (f"; only the {len(parts)} played parts were enhanced" if parts
                                                  else "") + ")")
+        if kept:                                           # 21 Dec: no second piece by itself -- said instead
+            text += f" -- {kept} clip(s) {LEFT_TEXT} (Topaz again enhances all of them)"
         if ends.get("left"):
             text += f" -- look at {len(ends['left'])} clip end(s): {ends['left'][0]}"
         p.update(enhance={"swapped": _now(), "text": text, "swap": {"run": run.name, "clips": len(plan),
@@ -974,7 +1007,8 @@ def wants_60(job) -> bool:
         # 18 Nov (The Smartest Kevin Moment In The Office: its edit ran without --sequence-fps 60): since 17 Nov no
         # piece is sent before the edit -- the record then says "skipped, Topaz comes after the edit" (after_edit),
         # which this did not count, so every edit since was made at the RAW's rate again. It gets Topaz all the same.
-        return e.get("state") in ("sent", "used") or (e.get("state") == "skipped" and bool(e.get("after_edit")))
+        return e.get("state") in ("sent", "used") or (e.get("state") == "skipped" and
+                                                      bool(e.get("after_edit") or e.get("send_failed")))
     except Exception:  # noqa: BLE001 - as before: the RAW's own rate
         return False
 

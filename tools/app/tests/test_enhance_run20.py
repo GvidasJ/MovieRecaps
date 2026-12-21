@@ -218,7 +218,8 @@ def test_the_laptops_failure_says_why_and_the_normal_raw_is_used(tmp_path, pair)
     nm = E.names(share, p.folder.name)
     nm.failed.write_text("the graphics card ran out of memory\n\n(the laptop X)\n", encoding="utf-8")
     r = E.watch(p.folder)
-    assert r["state"] == "failed" and r["why"] == "Topaz could not enhance it: the graphics card ran out of memory"
+    assert r["state"] == "failed" and r["why"] == ("Topaz could not enhance it: the graphics card ran out of "
+                                                      "memory -- press Topaz again to try once more")
     assert not any(f.exists() for f in nm.all()) and _taken(p) is None
 
 
@@ -489,7 +490,7 @@ def test_after_the_edit_one_piece_goes_to_topaz_and_the_row_shows_it_then_the_en
     r = ES.cover_all(p.folder)                                               # (flow.record_edit, after the edit)
     assert r["ok"] and r["clips"] == 2, r
     rec = P.load(p.folder).data["enhance"]
-    assert rec["state"] == "sent" and not rec.get("redos")
+    assert rec["state"] == "sent" and rec["topaz_ran"]
     info = rec["piece"]
     assert 88.0 <= info["start_s"] <= 90.1 and 30.0 <= info["duration"] <= 36.0     # the clips +- 10 s, not 3:20
     assert len(E.waiting_pieces(share)) == 1                                 # ONE piece in the line

@@ -194,6 +194,48 @@ window_free, enhance_run20, no_topaz (both), restart, single, newvideo_ui; row_s
 queue_ui, cover_all, small_piece, match_cuts night6; topaz_safe, topaz_18nov, topaz_resume, retry, parts_failed,
 piece_not_moved -- all passed.
 
+## Fifth part: why one video went to Topaz 4 times, and one Topaz run per video
+
+(Where this part says something else than the parts above -- "tries again", "sent by itself when the folder answers",
+"at most 3 times" -- this part is right.)
+
+### 1. The cause (The Smoothest Undercover Agent In The Mentalist)
+- All 3 finished results were refused for the same reason, before the swap was even tried (`logs\topaz_failed.log`):
+  **the file had 5583 frames, the app wanted exactly 5585.** It was not clips left outside ("kept") and not "does not
+  line up with the edit".
+- Why: this morning's joined piece has its 8 parts back to back (0-356, 356-536 ...). The check of the parts
+  (`valid_ranges`) refused parts that touch, so the laptop saw no parts and enhanced the piece in one go (5583
+  frames). The project keeps the same parts with the gaps between them, so it waited for 8 separate parts (5585).
+  Every retry was made the same way, so it could only fail again.
+- project.json's "23 clip(s) were not enhanced" is only the text of the re-send, not a reason.
+- Fixed: parts of a joined piece may touch, so the laptop makes them one by one (exactly 5585). A joined piece that
+  comes back enhanced in one go is accepted too, each clip put on its exact frame.
+- **Proof on a copy** (your piece and your edit; an ffmpeg upscale in place of Topaz): a 5583-frame file is accepted,
+  **23 of 23 clips play it**; the fixed laptop way gives 5585 frames, 23 of 23. 1251 real Topaz frames were left from
+  the stopped 4th try: the 6 clips in them show the right RAW frame (match 0.87-1.00, higher than half a second off).
+- **The real project could not be repaired without Topaz:** the app deleted each refused file, so none of the 3 is left
+  (not in the project, not in the Enhance folder). Nothing was changed in the project. It needs one "Topaz again".
+- The swap's note for this video: the clip at 0-228 may show one frame of the next shot at its end -- look at it.
+- From now on a refused file is moved to `Enhance\_to_delete`, never deleted.
+
+### 2. One Topaz run per video
+- Topaz starts once, after the video's own edit, or when you press **Topaz again**. The rule is in the one function
+  that sends pieces (`enhance_swap.cover_all`), so nothing can go around it.
+- Removed: the retry ladder (`_again`, `MAX_REDOS`), "clips not enhanced yet" after the swap, the sweep's re-send (also
+  "the folder is back online" and after a restart). A new edit of the same video does not start a second run either.
+- Inside a run: Topaz that had made frames and then crashed or hung does not start over, and parts that came out wrong
+  do not start the whole piece. Topaz that failed before its first frame may still start again with less memory.
+- The exception stays: a run cut off by the network or a closed app goes on from where it stopped (the same piece).
+- **Topaz again** is now on the row after every run that did not work, when a piece could not be sent (the row says
+  why), and when some clips stayed on the normal RAW. A piece still in the line is not sent twice.
+- Every part's start is checked before Topaz starts (seconds), not after an hour.
+- Also fixed: a joined piece whose last clip ends within 10 s of the RAW's end could not be cut, so it was never sent.
+- A project whose Topaz failed or was not sent keeps its RAW for 3 days (Topaz again needs it).
+
+Files: `core/enhance.py`, `core/enhance_swap.py`, `core/archive.py`, `tools/download_tool.py`. New tests:
+`test_one_run_21dec.py`; old tests that expected a re-send now check that nothing is sent. The Topaz, New video,
+archive, zip, restart and compilation tests pass. The full suites were not run.
+
 ## Rules kept
 Nothing of yours was deleted or changed: no project, video, zip or .prproj touched. I only read the Patrick Jane and
 Frank projects' logs. All tests ran on temp folders. No API keys written, no logins.

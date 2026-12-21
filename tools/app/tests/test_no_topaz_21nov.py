@@ -57,7 +57,7 @@ def test_no_topaz_with_nobody_enhancing_takes_the_piece_out_and_nothing_sends_it
     assert rec["state"] == "off" and rec["no_topaz"] and rec["why"] == E.NO_TOPAZ_TEXT
     assert zips == [p.folder]                                               # the video finishes with its zip
     assert E.watch(p.folder) == {}                                          # the row: nothing to wait for
-    assert not E._resend_wanted(PJ.load(p.folder), rec)                     # noqa: SLF001 - the sweep: nothing
+    assert E.sweep([p.folder.parent]) == [] and _left(nm) == []             # the sweep: nothing
     assert ES.outside(p.folder) == {} and ES.cover_all(p.folder)["clips"] == 0    # after an edit: nothing either
 
 

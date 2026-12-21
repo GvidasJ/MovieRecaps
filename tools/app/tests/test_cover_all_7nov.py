@@ -44,6 +44,9 @@ def test_clips_outside_the_piece_send_a_new_piece_with_all_of_them(tmp_path):
     old = _sent(p, enh)
     o = ES.outside(p.folder)
     assert o["need"] == [(330, 400)]
+    r = ES.cover_all(p.folder)                                         # 21 Dec: never by itself ...
+    assert r["clips"] == 0 and r["why"] == ES.ONE_RUN_TEXT and old.piece.is_file()
+    p.update(enhance={"asked_again": 1.0})                             # ... only when you ask (Topaz again)
     r = ES.cover_all(p.folder)
     assert r["ok"] and r["clips"] == 1, r
     rec = PJ.load(p.folder).data["enhance"]
@@ -79,20 +82,13 @@ def test_a_failed_topaz_sends_all_the_clips_again(tmp_path):
     _sent(p, enh)
     p.update(enhance={"state": "failed", "why": "Topaz stopped"})
     assert ES.outside(p.folder)["need"] == [(120, 150), (330, 400)]           # no piece: every clip
+    assert ES.cover_all(p.folder)["why"] == ES.ONE_RUN_TEXT                    # 21 Dec: not by itself
+    p.update(enhance={"asked_again": 1.0})
     r = ES.cover_all(p.folder)
     assert r["ok"] and r["clips"] == 2, r
     rec = PJ.load(p.folder).data["enhance"]
-    assert rec["state"] == "sent" and rec["redos"] == 1 and rec["why"] is None
+    assert rec["state"] == "sent" and rec["topaz_ran"] and not rec["asked_again"] and rec["why"] is None
     assert rec["piece"]["start_frame"] <= 120 and rec["piece"]["start_frame"] + rec["piece"]["frames"] >= 400
-
-
-def test_topaz_is_tried_at_most_three_times(tmp_path):
-    p = _project(tmp_path, [(330, 400)])
-    _movie(p.folder / "edit" / "extras" / "media" / "raw.mp4")
-    _sent(p, tmp_path / "Enhance")
-    p.update(enhance={"redos": ES.MAX_REDOS})
-    r = ES.cover_all(p.folder)
-    assert not r["ok"] and "3 times" in r["why"]
 
 
 def test_a_wrong_first_guess_is_not_added_to_the_new_piece(tmp_path):
@@ -101,6 +97,7 @@ def test_a_wrong_first_guess_is_not_added_to_the_new_piece(tmp_path):
     p = _project(tmp_path, [(120, 150), (200, 260)])
     _movie(p.folder / "edit" / "extras" / "media" / "raw.mp4", 60)
     _sent(p, tmp_path / "Enhance", start=900, frames=400)           # the guess: 0:37-0:54, no clip in it
+    p.update(enhance={"asked_again": 1.0})
     r = ES.cover_all(p.folder)
     assert r["ok"] and r["clips"] == 2, r
     info = PJ.load(p.folder).data["enhance"]["piece"]

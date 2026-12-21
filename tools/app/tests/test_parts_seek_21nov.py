@@ -100,7 +100,7 @@ def test_the_old_reading_fails_before_topaz_starts_on_that_part(tmp_path, ms_mov
     with pytest.raises(E.PartsError) as e:
         E.enhance_parts(nm, E.read_info(nm.info), fake_topaz, None, None, 2)
     assert f"part 2 (piece frame {a}" in str(e.value) and f"frame {a + 1}, not {a}" in str(e.value)
-    assert len(runs) == 1                                                           # part 2 never went to Topaz
+    assert len(runs) == 0                                                           # 21 Dec: every start is tried first -- no Topaz at all
 
 
 def test_a_parts_failure_is_in_the_json_and_the_project_at_once(tmp_path, ms_movie, fake_topaz, monkeypatch):

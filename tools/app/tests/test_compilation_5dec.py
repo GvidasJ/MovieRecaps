@@ -235,7 +235,7 @@ def test_the_apps_sweep_never_resends_a_compilation_part(tmp_path):
     p = P.create(tmp_path, competitor_url=None, raw_url=None, raw_file=None, name="01 Batman abc")
     p.update(compilation_part={"compilation": str(tmp_path), "index": 1},
              enhance={"state": "skipped", "why": "Topaz comes after the edit", "after_edit": True})
-    assert E._resend_wanted(P.load(p.folder), P.load(p.folder).data["enhance"]) is False
+    assert E.sweep([tmp_path]) == [] and P.load(p.folder).data["enhance"]["state"] == "skipped"
 
 
 def test_a_compilation_run_is_one_at_a_time(tmp_path):

@@ -72,6 +72,7 @@ def test_a_clip_that_ends_on_the_raws_last_frame_gets_the_enhanced_picture(tmp_p
 @pytest.mark.parametrize("cut", [1, 2])
 def test_an_enhanced_file_a_frame_or_two_short_still_goes_on_every_clip(tmp_path, movie, topaz, cut,  # noqa: F811
                                                                         monkeypatch):
+    monkeypatch.setattr(E, "MAX_SEND_S", 300.0)        # (21 Dec's 3 min limit is not what is tested here)
     monkeypatch.setenv(ES.RANGES_ENV, "0")             # the piece whole (a piece in parts must have every frame)
     p = _edit(tmp_path, movie, END)
     w = _topaz(p, cut)
@@ -91,6 +92,7 @@ def test_an_enhanced_file_a_frame_or_two_short_still_goes_on_every_clip(tmp_path
 
 def test_a_file_much_shorter_than_its_piece_is_not_stretched_over_the_clip(tmp_path, movie, topaz,  # noqa: F811
                                                                            monkeypatch):
+    monkeypatch.setattr(E, "MAX_SEND_S", 300.0)        # (21 Dec's 3 min limit is not what is tested here)
     monkeypatch.setenv(ES.RANGES_ENV, "0")
     p = _edit(tmp_path, movie, END)
     w = _topaz(p, ES.END_SHORT + 1)

@@ -20,9 +20,12 @@ played parts) into ``<project>_ENHANCING.part.mp4``, which is checked (``check_e
 
 The computer that made the edit (``watch`` / ``sweep`` / ``take_back``): ``_ENHANCED.mp4`` checked (the length, 60
 fps, the size, it decodes from the first frame), copied into the project (``enhance\\raw_enhanced.mp4``), the share's
-files deleted, and ``enhance_swap.swap_in`` makes the finished 1_edit.xml play it. A failure: the piece is sent
-again (at most enhance_swap.MAX_REDOS times, also later by the round). Nothing back within TIMEOUT_S: the zip is
-made with the normal RAW and a late piece is still used by itself when it comes.
+files deleted, and ``enhance_swap.swap_in`` makes the finished 1_edit.xml play it. Nothing back within TIMEOUT_S: the
+zip is made with the normal RAW and a late piece is still used by itself when it comes.
+
+21 Dec (your call): ONE Topaz run per video -- once after its edit, and then only when you press "Topaz again". A
+failure, clips left outside, the Enhance folder offline: nothing is sent again by itself (enhance_swap.cover_all's
+gate). Only a run that was cut off (the network, the app closed) goes on from where it stopped.
 
 MOVIERECAPS_FAKE_TOPAZ=1 (the tests): a plain 2x scale + 60 fps with the normal ffmpeg instead of Topaz."""
 from __future__ import annotations
@@ -671,7 +674,10 @@ def read_info(path: str | os.PathLike) -> dict | None:
 def valid_ranges(info: dict) -> list[tuple[int, int]]:
     """18 Nov: the parts of the piece to enhance (its json's "ranges": [first frame, frame after the last] in the
     piece's own frames, made by enhance_swap.play_ranges) -- only when they are sound: in order, not touching,
-    inside the piece, and not simply all of it. Else [] (the whole piece, as before)."""
+    inside the piece, and not simply all of it. Else [] (the whole piece, as before).
+    21 Dec (The Smoothest Undercover Agent: Topaz ran 3 times, 1h15 each, and every result was refused): the parts of
+    a JOINED piece touch by design (one ends where the next begins), and "not touching" threw them all away -- the
+    laptop enhanced the piece in one go (5583 frames) and the project expected its 8 parts (5585). They may touch."""
     try:
         rs = [(int(a), int(b)) for a, b in (info.get("ranges") or [])]
         n = int(info.get("frames") or 0)
@@ -680,8 +686,9 @@ def valid_ranges(info: dict) -> list[tuple[int, int]]:
     if not rs or n <= 0 or rs[0][0] < 0 or rs[-1][1] > n or rs == [(0, n)]:
         return []
     at = -1
+    touch = bool(info.get("joined"))
     for a, b in rs:
-        if a <= at or b <= a:
+        if a < at or (a == at and not touch) or b <= a:
             return []
         at = b
     return rs
@@ -699,6 +706,20 @@ def range_out_frames(frames: int, fps: Any) -> int:
 
 def ranges_out_frames(info: dict) -> int:
     return sum(range_out_frames(b - a, info.get("fps")) for a, b in valid_ranges(info))
+
+
+def joined_whole_at(info: dict) -> list[Fraction]:
+    """21 Dec: a joined piece enhanced in ONE go (not part by part): where each part starts in the enhanced file, in
+    its 60 fps frames. Exact, not rounded part by part: the file runs through all the joined frames without a break."""
+    try:
+        f = Fraction(str(info.get("fps")))
+    except (ValueError, ZeroDivisionError):
+        return []
+    out, n = [], 0
+    for a, b in valid_ranges(info) if f > 0 else []:
+        out.append(Fraction(n) * OUT_FPS / f)
+        n += b - a
+    return out
 
 
 def _probe(path: Path) -> dict:
@@ -741,8 +762,12 @@ def check_enhanced(path: str | os.PathLike, info: dict) -> dict:
         want = float(info.get("duration") or 0.0)
         short_ok = 1.0 / piece_fps + 0.15 + 1e-3      # 29 Oct: Apollo makes no new frames after the piece's last one
         parts = ranges_out_frames(info)               # 18 Nov: only the played parts, each an exact number of frames
+        joined_s = sum(b - a for a, b in valid_ranges(info)) / piece_fps if info.get("joined") else 0.0
         if parts and n == parts:
             out["ranged"] = True
+        elif joined_s and -short_ok <= dur - joined_s <= 1.0 / piece_fps + 1e-3:
+            out["ranged"] = out["joined_whole"] = True    # 21 Dec: the joined parts enhanced in one go: the same
+            #                                               pictures (enhance_swap maps the clips: joined_whole_at)
         elif dur - want > 1.0 / piece_fps + 1e-3 or want - dur > short_ok:   # (a few 60 fps frames short is fine)
             raise EnhanceError(f"it is {dur:.3f} s long, the piece {want:.3f} s (more than one frame apart)" +
                                (f" -- and not its {len(valid_ranges(info))} played parts either ({parts} frames, it "
@@ -923,64 +948,16 @@ def watch(project: str | os.PathLike, now: float | None = None, timeout_s: float
         return _watch(project, now, timeout_s)
 
 
-RESEND_DAYS = 3.0                      # 13 Nov: a piece never sent because of an error is sent again up to 3 days on
-ASKED_GAP_S = 2 * 60                   # 21 Dec: "Topaz again" not sent yet: tried again this often (folder answers)
-RESEND_GAP_S = 30 * 60                 #   one try per project every 30 minutes (both computers sweep)
+# 21 Dec: "why" a piece was not sent that is your choice, not a failure (archive.why_not)
 _ON_PURPOSE = ("the quick check", "sending to topaz is off", "topaz is off", "too long for topaz")
-
-
-def _resend_wanted(p, rec: dict) -> bool:
-    """``_resend``'s quick questions (nothing is read but project.json's own record): is there a piece to send again
-    now? 18 Nov: also a piece whose Topaz FAILED and could not be sent again at that moment (the Enhance folder or the
-    RAW was away: the video stayed on the normal RAW for good) -- ``enhance_swap.cover_all`` stops after MAX_REDOS."""
-    from .enhance_swap import MAX_REDOS, edit_made
-    if rec.get("state") not in ("skipped", "failed") or rec.get("no_topaz"):
-        return False
-    if p.data.get("compilation_part"):                  # 5 Dec: a Compilation's part -- only its compilation's run
-        return False                                     #   sends its one piece (compilation_parts.send_piece)
-    why = str(rec.get("why") or "").lower()
-    if not why or any(w in why for w in _ON_PURPOSE):
-        return False
-    if rec.get("state") == "failed" and int(rec.get("redos") or 0) >= MAX_REDOS:
-        return False
-    ed = (p.data.get("steps") or {}).get("edit") or {}
-    if not edit_made(p.folder, ed):                      # (18 Nov: a FAIL with its 1_edit.xml too)
-        return False
-    try:
-        fin = datetime.fromisoformat(str(ed.get("finished"))).timestamp()
-    except (TypeError, ValueError):
-        return False
-    asked = bool(rec.get("asked_again")) and rec.get("state") == "skipped"
-    # 21 Dec: "Topaz again" that could not send its piece (the Enhance folder offline) is sent by itself when the
-    # folder answers again -- no 3-day limit for that (you asked for it), and looked at every ASKED_GAP_S
-    if time.time() - fin > RESEND_DAYS * 86400 and not asked:
-        return False
-    if time.time() - float(rec.get("resend_try") or 0) < (ASKED_GAP_S if asked else RESEND_GAP_S):
-        return False
-    return Path(share_dir()).is_dir()
-
-
-def _resend(p, rec: dict) -> bool:
-    """13 Nov (The Weirdest Name In British Comedy: "[WinError 1909] The referenced account is currently locked out"
-    -- the piece was never sent and nothing tried again): a finished edit whose piece was skipped because of an
-    error gets its piece now (``enhance_swap.cover_all``). Not when it was skipped on purpose. True when it was sent."""
-    if not _resend_wanted(p, rec):
-        return False
-    if topaz_refused(p.folder):                          # 21 Dec: "No Topaz" (read again from the disk)
-        keep_off(p.folder)
-        return False
-    rec2 = dict(rec, resend_try=time.time())
-    p.update(enhance=rec2)
-    from . import enhance_swap as ES
-    r = ES.cover_all(p.folder)
-    return bool(r.get("ok")) and int(r.get("clips") or 0) > 0
 
 
 def sweep(roots, timeout_s: float = TIMEOUT_S, busy=None) -> list[str]:
     """9 Nov (Valentine's Day Plan: Topaz's second piece came back at 00:47 and nobody took it -- its row had finished):
     every project under ``roots`` whose piece is with Topaz is looked at (``watch``): an enhanced piece is taken and
     swapped in, whichever row (if any) sent it. Returns what changed. ``busy`` (18 Nov): a context manager entered only
-    while a piece is really taken back or sent again (the window counts that as work; the look itself is not)."""
+    while a piece is really taken back (the window counts that as work; the look itself is not). 21 Dec: it only takes
+    back -- it never sends a piece."""
     import contextlib
     from . import projects as PJ
     work = busy or contextlib.nullcontext
@@ -1000,12 +977,6 @@ def sweep(roots, timeout_s: float = TIMEOUT_S, busy=None) -> list[str]:
                 if p.data.get("compilation_part"):       # 5 Dec: its compilation's run takes it back
                     continue
                 rec = p.data.get("enhance") if isinstance(p.data.get("enhance"), dict) else {}
-                if _resend_wanted(p, rec):
-                    with work():
-                        sent = _resend(p, rec)
-                    if sent:
-                        out.append(f"{p.folder.name}: sent to Topaz again")
-                        continue
                 if rec.get("state") not in ("sent", "late") or not rec.get("folder") or not rec.get("name"):
                     continue
                 if status(rec["folder"], rec["name"]).state != "enhanced":
@@ -1134,9 +1105,8 @@ def _watch(project: str | os.PathLike, now: float | None = None, timeout_s: floa
         steps = PJ.read_json(p.folder / PJ.FILE).get("steps") or {}
         if ES.edit_made(p.folder, steps.get("edit")):
             sw = ES.swap_in(p.folder)
-            if sw.get("ok") and sw.get("kept"):
-                ES.cover_all(p.folder)
-            return {"state": "used", "text": sw.get("text") or r.get("text"), "swapped": bool(sw.get("ok"))}
+            return {"state": "used", "swapped": bool(sw.get("ok")),
+                    "text": sw.get("text") if sw.get("ok") else f"{r.get('text')} -- not swapped: {sw.get('why')}"}
         return {"state": "used", "text": r.get("text")}
     if b.state == "enhanced":
         r = take_back(folder, name, p.folder, (rec.get("piece") or None))
@@ -1148,30 +1118,26 @@ def _watch(project: str | os.PathLike, now: float | None = None, timeout_s: floa
             from . import enhance_swap as ES            # 7 Nov: the edit is finished already (matched on the normal
             steps = PJ.read_json(p.folder / PJ.FILE).get("steps") or {}         # RAW): it plays the picture now
             if ES.edit_made(p.folder, steps.get("edit")):                       # (18 Nov: a FAIL with its XML too)
-                sw = ES.swap_in(p.folder)
-                if sw.get("ok") and sw.get("kept"):     # 7 Nov: clips left on the normal RAW -> Topaz again
-                    if ES.cover_all(p.folder).get("clips"):
-                        return {"state": "progress", "share": 0.0,
-                                "text": f"{sw.get('kept')} clip(s) not enhanced yet: a new piece went to Topaz"}
+                sw = ES.swap_in(p.folder)               # (21 Dec: clips left on the normal RAW stay there, said in
+                #                                         its text -- no second piece by itself)
                 if sw.get("ok"):
                     return {"state": "used", "text": sw.get("text") or text, "swapped": True}
                 if str(sw.get("why") or "").startswith(ES.NOT_LINED_UP):
                     # 19 Nov: the enhanced picture is not the edit's picture (the swap's own look at its frames) --
-                    # until now the video then simply kept the normal RAW. It is a failed try like the others: the
-                    # reason is kept and the piece goes again, made another way.
+                    # a failed try like the others: the reason is kept, the enhanced file stays in the project
                     why = f"the enhanced piece is not right ({sw.get('why')}) -- the normal RAW is used"
                     rows = (PJ.load(p.folder).data.get("enhance") or {}).get("swap_check")
                     note_failure(p.folder, why, json.dumps(rows) if rows else "")
                     p.update(enhance={"state": "failed", "why": why})
-                    return _again(p.folder, why)
+                    return _gave_up(p.folder, why)
                 ES.zip_when_done(p.folder)              # (not swapped: the zip with the normal RAW's picture)
                 return {"state": "used", "text": f"{text} -- not swapped: {sw.get('why')}", "swapped": False}
             return {"state": "used", "text": text}
         why = f"the enhanced piece is not right ({r['why']}) -- the normal RAW is used"
         note_failure(p.folder, why, json.dumps(r.get("check") or {}))     # (19 Nov: every failure, whole)
-        clear(folder, name)
-        p.update(enhance={"state": "failed", "why": why})
-        return _again(p.folder, why)
+        remove_piece(names(folder, name))               # 21 Dec: the enhanced file goes to _to_delete, never lost (3
+        p.update(enhance={"state": "failed", "why": why})     # good results of 1h15 each were deleted here)
+        return _gave_up(p.folder, why)
     if b.state == "gone":                               # 9 Nov: the other computer took it a moment ago?
         try:
             q = PJ.load(project).data.get("enhance") or {}
@@ -1191,7 +1157,7 @@ def _watch(project: str | os.PathLike, now: float | None = None, timeout_s: floa
         note_failure(p.folder, why, _failure_text(names(folder, name).failed) if b.state == "failed" else "")
         clear(folder, name)
         p.update(enhance={"state": "failed", "why": why})
-        return _again(p.folder, why)
+        return _gave_up(p.folder, why)
     waited = now - float(rec.get("sent") or now)
     if waited > timeout_s and not (b.state == "enhancing" and waited < MAX_WAIT_S) and \
             not (b.state != "enhancing" and waited < ALIVE_WAIT_S and worker_alive(folder, now)):
@@ -1224,25 +1190,15 @@ def _failure_text(failed: Path) -> str:
         return ""
 
 
-def _again(project, why: str) -> dict:
-    """7 Nov (your call: no normal RAW in the timeline): Topaz failed -- the piece goes again (enhance_swap.cover_all,
-    at most MAX_REDOS times); only then the normal RAW stays and the zip is made. 19 Nov: each time made another
-    way (``WAYS``)."""
-    if topaz_refused(project):                           # 21 Dec: "No Topaz" -- never the retry ladder
+def _gave_up(project, why: str) -> dict:
+    """Topaz's one run for this video did not work: the normal RAW stays and the zip is made. 21 Dec (your call): the
+    piece is NOT sent again by itself (until now up to 3 more times) -- "Topaz again" on the row does that."""
+    if topaz_refused(project):                           # 21 Dec: "No Topaz": the state goes back to "off"
         keep_off(project)
         _zip_now(project)
         return {"state": "failed", "why": f"{why} -- not sent again: {NO_TOPAZ_TEXT}"}
-    try:
-        from . import enhance_swap as ES
-        r = ES.cover_all(project)
-        if r.get("ok") and r.get("clips"):
-            return {"state": "progress", "share": 0.0,
-                    "text": f"Topaz failed ({why}) -- sent again" + (f", made another way: {r['way']}"
-                                                                     if r.get("way") else "")}
-    except Exception:  # noqa: BLE001
-        pass
     _zip_now(project)
-    return {"state": "failed", "why": why}
+    return {"state": "failed", "why": f"{why} -- press Topaz again to try once more"}
 
 
 def _zip_now(project) -> None:
@@ -1747,7 +1703,9 @@ def _topaz_tries(src: str | os.PathLike, dst: str | os.PathLike, out_frames: int
                  part: tuple[float, float, int] | None = None, frag: int = 0) -> None:
     """Topaz on ``src`` into ``dst``; ``progress(share, seconds left)`` from its "frame=" lines. Raises EnhanceError
     (plain words) when it fails or was stopped. 29 Oct: the graphics card out of memory (the laptop's 8 GB) -> tried
-    again with less of its memory (60 %, then 35 %). 18 Nov: also when it hangs (no new frame for STALL_S)."""
+    again with less of its memory (60 %, then 35 %). 18 Nov: also when it hangs (no new frame for STALL_S). 21 Dec
+    (one Topaz run per video): only while Topaz has not made one frame yet -- a run that worked and then failed is a
+    failure, it does not start over by itself."""
     steps = [1.0, 0.6, 0.35]
     once_more = True                    # 18 Nov (17 Nov, Bedtime on the laptop: "code 69: Conversion failed!", the
     k = 0                               #   second try worked): a failure with no known reason is tried once more
@@ -1756,7 +1714,7 @@ def _topaz_tries(src: str | os.PathLike, dst: str | os.PathLike, out_frames: int
             return _run_topaz_once(src, dst, out_frames, tz, progress, cancel, steps[k], scale, part,
                                    *([frag] if frag else []))
         except EnhanceError as e:
-            if cancel is not None and cancel.is_set():
+            if (cancel is not None and cancel.is_set()) or getattr(e, "frames", 0) > 0:
                 raise
             if "ran out of memory" in str(e) or STALL_TEXT in str(e):
                 if k == len(steps) - 1:
@@ -1806,7 +1764,9 @@ def _run_topaz_once(src, dst, out_frames: int, tz: Topaz, progress, cancel, vram
                 raise EnhanceError("stopped")
             if time.monotonic() - moved_at > STALL_S:
                 pr.kill()
-                raise EnhanceError(f"{STALL_TEXT} (no new frame for {STALL_S / 60:.0f} minutes)")
+                e = EnhanceError(f"{STALL_TEXT} (no new frame for {STALL_S / 60:.0f} minutes)")
+                e.frames = last_frame
+                raise e
             try:
                 ch = chunks.get(timeout=1.0)
             except queue.Empty:
@@ -1841,6 +1801,7 @@ def _run_topaz_once(src, dst, out_frames: int, tz: Topaz, progress, cancel, vram
             pr.wait()
     if code != 0 or not Path(dst).is_file():
         e = EnhanceError(_plain_topaz_error("\n".join(tail), code))
+        e.frames = last_frame                           # (what it had made: _topaz_tries)
         e.details = "\n".join(x for x in tail if not x.startswith("frame="))[-3000:]   # (the failure file keeps them)
         raise e
 
@@ -2116,8 +2077,10 @@ class Job:
 
 
 class PartsError(EnhanceError):
-    """The played parts could not be enhanced on their own (not Topaz failing: that is an EnhanceError) -- the
-    whole piece is enhanced instead."""
+    """The played parts could not be enhanced on their own (not Topaz failing: that is an EnhanceError). ``ran``: Topaz
+    had worked on a part already -- then it is a failure (21 Dec: one run per video); else the whole piece is
+    enhanced instead."""
+    ran = False
 
 
 def parts_failed_to_project(info: dict, why: str) -> bool:
@@ -2381,21 +2344,41 @@ def keep_off(project: str | os.PathLike) -> None:
         pass
 
 
+WITH_TOPAZ_TEXT = "its piece is with Topaz already"
+
+
 def topaz_again(project: str | os.PathLike) -> dict:
-    """"Topaz again": the "no Topaz" undone -- the piece is cut and sent now when the edit is finished (else after
-    it). {ok, why, text}."""
+    """"Topaz again": one more Topaz run, because you asked (also undoes "No Topaz") -- the piece is cut and sent now
+    when the edit is finished, else after it. {ok, why, text}. 21 Dec: the only way to a second run. A piece that is
+    still in the line is not sent twice; one that cannot be sent now (the Enhance folder offline) says so -- it is not
+    sent later by itself."""
     from . import projects as PJ
     try:
-        p = PJ.load(project)
-        p.update(enhance={"state": "skipped", "why": "Topaz comes after the edit", "after_edit": True,
-                          "no_topaz": False, "redos": 0, "asked_again": time.time()})   # 21 Dec: (see _resend_wanted)
         from . import enhance_swap as ES
+        p = PJ.load(project)
+        old = dict(p.data["enhance"]) if isinstance(p.data.get("enhance"), dict) else {}
+        if old.get("state") in ("sent", "late") and ES._piece_alive(dict(old, state="sent")) and \
+                not names(old["folder"], old["name"]).stop.exists():                         # noqa: SLF001
+            if old["state"] == "late":
+                p.update(enhance={"state": "sent", "sent": time.time(), "why": None})
+            return {"ok": True, "why": "", "text": WITH_TOPAZ_TEXT}
+        tries = [dict(t) for t in (old.get("tries") or []) if isinstance(t, dict)]
+        if old.get("state") == "failed" and tries and not tries[-1].get("why"):
+            tries[-1]["why"] = str(old.get("why") or "it failed")       # (it counts: the next piece is made another way)
+        p.update(enhance={"state": "skipped", "why": "Topaz comes after the edit", "after_edit": True,
+                          "no_topaz": False, "asked_again": time.time(), **({"tries": tries} if tries else {})})
         r = ES.cover_all(p.folder)
         if r.get("ok") and r.get("clips"):
             return {"ok": True, "why": "", "text": "sent to Topaz again"}
-        made = ES.edit_made(p.folder, (PJ.load(p.folder).data.get("steps") or {}).get("edit"))
-        return {"ok": True, "why": "", "text": (r.get("why") or "nothing to send") if made else
-                "Topaz comes after the edit"}
+        if not ES.edit_made(p.folder, (PJ.load(p.folder).data.get("steps") or {}).get("edit")):
+            return {"ok": True, "why": "", "text": "Topaz comes after the edit"}
+        why = str(r.get("why") or "nothing to send")
+        if old.get("state") == "used":                   # (its edit plays the enhanced picture: that stays so)
+            p.update(enhance={"state": "used", "why": old.get("why"), "after_edit": None, "asked_again": None,
+                              "send_failed": None})
+        else:
+            ES.not_sent(p.folder, why)
+        return {"ok": False, "why": why}
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "why": f"{type(e).__name__}: {e}"}
 
@@ -2443,9 +2426,20 @@ def enhance_parts(nm: Names, info: dict, tz: Topaz | None, progress: Callable[[f
     except Exception:  # noqa: BLE001 - run_topaz says why
         pass
     nf = int(info.get("frames") or 0) or None
-    keep = False
+    keep, ran = False, False
     try:
         done = 0
+        spans = []                                       # (each part read from frame a's time to just before frame b's)
+        for k, ((a, b), n) in enumerate(zip(rs, counts)):    # 21 Dec: EVERY part's start is tried before Topaz runs at
+            ta = _frame_time(times, a, fps, nf)              # all -- one that would start wrong costs seconds, and the
+            tb = _frame_time(times, b, fps, nf) if b < (nf or 0) else float(Fraction(b) / fps)   # whole piece is then
+            spans.append((ta, tb - ta, n))                   # the video's one run
+            if not _part_done(files[k], n):              # 21 Nov: a part that would start wrong fails in seconds
+                why = _seek_lands_right(tz, nm.piece, fps, a, spans[k])
+                if why:
+                    if "could not be" in why and not _readable(nm.piece):
+                        raise ShareDrop(f"{SHARE_TEXT} (part {k + 1}'s first frame, before Topaz)")
+                    raise PartsError(f"part {k + 1} (piece frame {a}, {ta:.4f} s): {why}")
         for k, ((a, b), n) in enumerate(zip(rs, counts)):
 
             def prog(share: float, _left: float | None, done=done, n=n) -> None:
@@ -2453,16 +2447,8 @@ def enhance_parts(nm: Names, info: dict, tz: Topaz | None, progress: Callable[[f
                     all_share = max(0.0, min(0.999, (done + share * n) / float(total)))
                     el = time.monotonic() - t0
                     progress(all_share, el * (1 - all_share) / all_share if all_share > 0.02 else None)
-            ta = _frame_time(times, a, fps, nf)
-            tb = _frame_time(times, b, fps, nf) if b < (nf or 0) else float(Fraction(b) / fps)
-            part = (ta, tb - ta, n)                      # (read from frame a's time to just before frame b's)
-            if not _part_done(files[k], n):              # 21 Nov: a part that would start wrong fails in seconds
-                why = _seek_lands_right(tz, nm.piece, fps, a, part)
-                if why:
-                    if "could not be" in why and not _readable(nm.piece):
-                        raise ShareDrop(f"{SHARE_TEXT} (part {k + 1}'s first frame, before Topaz)")
-                    raise PartsError(f"part {k + 1} (piece frame {a}, {ta:.4f} s): {why}")
-            run_topaz(nm.piece, files[k], n, tz, prog, cancel, scale=scale, part=part, fps=fps)
+            ran = True
+            run_topaz(nm.piece, files[k], n, tz, prog, cancel, scale=scale, part=spans[k], fps=fps)
             got = _frames_of(files[k])
             if got != n:
                 if got == 0 and not (_readable(nm.piece) and _readable(files[k])):
@@ -2495,8 +2481,12 @@ def enhance_parts(nm: Names, info: dict, tz: Topaz | None, progress: Callable[[f
         if share_drop(e, nm.piece):                      # 21 Nov: the folder away -- the parts made so far stay
             keep = True
             raise ShareDrop(f"{SHARE_TEXT}: {e}") from e
-        raise PartsError(f"{type(e).__name__}: {e}") from e
+        pe = PartsError(f"{type(e).__name__}: {e}")
+        pe.ran = ran
+        raise pe from e
     except EnhanceError as e:
+        if isinstance(e, PartsError):
+            e.ran = ran
         keep = share_drop(e, nm.piece)
         raise
     finally:
@@ -2660,8 +2650,8 @@ def enhance_one(nm: Names, token: str, tz: Topaz | None = None, job: Job | None 
                 enhance_parts(nm, info, tz, prog, stop, scale)
                 done_parts = True
             except PartsError as e:                      # a part did not start on its frame, the join failed ...:
-                if info.get("joined"):                   # 21 Dec: a piece of joined parts has no "whole" to fall
-                    raise EnhanceError(f"the parts could not be used ({e})") from e     # back on: a failed try
+                if e.ran:                                # 21 Dec: Topaz had run on them -- no second run by itself
+                    raise EnhanceError(f"the played parts did not come out right: {e}") from e
                 job.note = f"the parts could not be used ({e}) -- the whole piece instead"    # the whole piece
                 nm.part.unlink(missing_ok=True)
                 try:                                     # 20 Nov (The Worst Employee In Key and Peele: the app was

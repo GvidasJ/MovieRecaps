@@ -423,6 +423,13 @@ class StageThread(QThread):
         old = p.data.get("enhance") if isinstance(p.data.get("enhance"), dict) else {}
         if old.get("no_topaz"):                           # 21 Nov: "No Topaz" stays over Try again (Topaz again
             rec = dict(rec, state="off", why=E.NO_TOPAZ_TEXT, no_topaz=True, after_edit=False)   # undoes it)
+        from ..core import enhance_swap as ES             # 21 Dec: one Topaz run per video -- also over a new edit
+        if ES.had_its_run(old) and not old.get("asked_again"):
+            rec["topaz_ran"] = True
+            if rec["state"] == "skipped":
+                rec = dict(rec, why=ES.ONE_RUN_TEXT, after_edit=False, send_failed=True)
+        elif old.get("asked_again"):
+            rec["asked_again"] = old["asked_again"]
         p.update(enhance=None)                            # (a new try: nothing of the last one's kept)
         p.update(enhance=rec)
         out["enhance"] = rec
@@ -871,7 +878,8 @@ class VideoRow(W.Card):
                                   "finishes with its zip (the normal RAW's picture)")
         self.b_notopaz.clicked.connect(lambda: self.page.no_topaz(self.item))
         self.b_topaz_again = W.Button("Topaz again", "Small")
-        self.b_topaz_again.setToolTip("Undo No Topaz: the video's piece goes to Topaz again (after its edit)")
+        self.b_topaz_again.setToolTip("One more Topaz run for this video (after its edit). Topaz runs once by itself; "
+                                      "a failed run is not sent again until you press this")
         self.b_topaz_again.clicked.connect(lambda: self.page.topaz_again(self.item))
         self.b_remove = W.Button("Remove", "Ghost")
         self.b_remove.clicked.connect(lambda: self.page.remove_item(self.item))
@@ -1025,7 +1033,11 @@ class VideoRow(W.Card):
         topaz_row = (it.project is not None and it.kind != NV.JUST_CUTS
                      and (bool(it.enhance) or "enhance" in it.steps))
         self.b_notopaz.setVisible(topaz_row and not off and es.state != S_DONE)
-        self.b_topaz_again.setVisible(topaz_row and off)
+        # 21 Dec: nothing is sent again by itself -- the button is there after every run that did not work too
+        from ..core.enhance_swap import LEFT_TEXT
+        again = off or (es.state == S_DONE and LEFT_TEXT in es.text) or (es.state == S_NOTE and (
+            es.text != AFTER_EDIT or it.state in (DONE, FAILED)))     # (the app closed while the piece was cut)
+        self.b_topaz_again.setVisible(topaz_row and again)
         self.b_remove.setEnabled(not busy and not (it.job is not None and it.job.state == J.RUNNING))
 
     def _mono(self, it: "Item") -> None:
@@ -1283,6 +1295,17 @@ def _with_topaz(folder) -> bool:
         return (d.get("enhance") or {}).get("state") == "sent"
     except Exception:  # noqa: BLE001
         return False
+
+
+def _not_sent(folder) -> dict:
+    """21 Dec: the finished edit's piece could not be sent to Topaz (enhance_swap.not_sent): {state, why}, else {}."""
+    try:
+        rec = json.loads((Path(folder) / "project.json").read_text(encoding="utf-8")).get("enhance") or {}
+        if rec.get("state") == "skipped" and rec.get("send_failed"):
+            return {"state": "failed", "why": rec.get("why") or "its piece could not be sent"}
+    except Exception:  # noqa: BLE001
+        pass
+    return {}
 
 
 class DownloadPage(QWidget):
@@ -2494,7 +2517,9 @@ class DownloadPage(QWidget):
         def work():
             from ..core import enhance as E
             rows = running + [(iid, f) for iid, f in maybe if _with_topaz(f)]
-            return {iid: E.watch(folder) for iid, folder in rows + late}
+            res = {iid: _not_sent(f) for iid, f in maybe}     # 21 Dec: a piece that could not be sent says why
+            res.update({iid: E.watch(folder) for iid, folder in rows + late})
+            return res
 
         def done(res) -> None:
             self._enhance_busy = False
@@ -2519,7 +2544,9 @@ class DownloadPage(QWidget):
                 it.enhance_late = True
                 self._refresh(it)
             return
-        if st != S_RUN and what != "used":
+        from ..core.enhance import is_late
+        if st != S_RUN and what != "used" and not (what == "failed" and
+                                                   (after or is_late((it.steps.get("enhance") or Step()).text))):
             return
         if what == "used":
             self._step(it, "enhance", S_DONE, 1.0, r.get("text") or "enhanced with Topaz")
@@ -2573,9 +2600,15 @@ class DownloadPage(QWidget):
         def done(r) -> None:
             r = r or {}
             if not r.get("ok"):
-                self.toast(f"Topaz again: {r.get('why') or 'it could not be done'}", "warn")
+                why = r.get("why") or "it could not be done"
+                self.toast(f"Topaz again: {why}", "warn")
+                if (it.steps.get("enhance") or Step()).state != S_DONE:      # (21 Dec: said on the row, not only in a
+                    self._step(it, "enhance", S_NOTE, 1.0, f"not enhanced: {why}")               # toast that goes)
+                    self._save_rows()
+                    self._refresh(it)
                 return
-            sent = r.get("text") == "sent to Topaz again"
+            from ..core.enhance import WITH_TOPAZ_TEXT
+            sent = r.get("text") in ("sent to Topaz again", WITH_TOPAZ_TEXT)
             self._step(it, "enhance", S_RUN if sent else S_NOTE, 0.0 if sent else 1.0,
                        "with Topaz" if sent else AFTER_EDIT)
             if sent:

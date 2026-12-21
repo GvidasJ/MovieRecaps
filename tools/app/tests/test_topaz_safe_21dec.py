@@ -1,6 +1,6 @@
 """21 Dec: Topaz on the laptop is safe -- never during an edit on this computer (any edit), after a crash the next try
 waits until the graphics card is free, and "Topaz again" that could not send its piece (the Enhance folder offline)
-is sent by itself when the folder answers again (no 3-day limit for that)."""
+says so (it is not sent later by itself: one Topaz run per video)."""
 from __future__ import annotations
 
 import sys
@@ -92,27 +92,20 @@ def test_nvidia_smi_is_read_right():
     assert G.wait_gpu_free(look_s=0.01, state=lambda: next(states)) == "" and time.monotonic() - t < 2
 
 
-def test_topaz_again_while_the_enhance_folder_is_offline_goes_when_it_answers(tmp_path, monkeypatch):
+def test_topaz_again_while_the_enhance_folder_is_offline_says_so_and_nothing_goes_later(tmp_path, monkeypatch):
     share = tmp_path / "Enhance"                          # offline at first: not there
     monkeypatch.setattr(E, "share_dir", lambda settings=None: share)
     p = PJ.create(tmp_path / "projects", name="old video")
     (p.folder / "edit").mkdir()
     (p.folder / "edit" / "1_edit.xml").write_text("<xmeml/>", encoding="utf-8")
-    old = (datetime.now() - timedelta(days=10)).isoformat(timespec="seconds")
     p.set_step("edit", PJ.DONE, result="PASS", run_dir=str(p.folder / "edit"))
-    PJ.load(p.folder).change(lambda d: d["steps"]["edit"].update(finished=old))       # an edit of 10 days ago
     p.update(enhance={"state": "off", "no_topaz": True, "why": E.NO_TOPAZ_TEXT})
-    monkeypatch.setattr(ES, "cover_all", lambda project, say=None: {"ok": False, "why": "the folder is offline"})
-    E.topaz_again(p.folder)
-    q = PJ.load(p.folder)
-    rec = q.data["enhance"]
-    assert rec["state"] == "skipped" and rec["asked_again"]
-    assert not E._resend_wanted(q, rec)                                                  # noqa: SLF001 - offline
-    share.mkdir()                                         # the folder answers again
-    assert E._resend_wanted(q, rec)                                                      # noqa: SLF001 - 10 days old
     sent = []
-    monkeypatch.setattr(ES, "cover_all", lambda project, say=None: sent.append(1) or {"ok": True, "clips": 3})
-    assert E.sweep([tmp_path / "projects"]) == ["old video: sent to Topaz again"] or sent
-    assert sent == [1]
-    rec2 = PJ.load(p.folder).data["enhance"]
-    assert not E._resend_wanted(PJ.load(p.folder), rec2)                                 # noqa: SLF001 - 2 min gap
+    monkeypatch.setattr(ES, "_cover_all", lambda project, say=None: sent.append(1) or {
+        "ok": False, "why": "the folder is offline"})
+    r = E.topaz_again(p.folder)
+    assert not r["ok"] and "offline" in r["why"] and sent == [1]
+    rec = PJ.load(p.folder).data["enhance"]
+    assert rec["state"] == "skipped" and rec["send_failed"] and "offline" in rec["why"] and not rec["asked_again"]
+    share.mkdir()                                         # the folder answers again: nothing goes by itself
+    assert E.sweep([tmp_path / "projects"]) == [] and sent == [1]

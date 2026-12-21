@@ -243,13 +243,15 @@ def test_topaz_failure_file_is_kept_in_the_project_before_the_enhance_folder_is_
                          "Topaz's last lines:\n[tvai_up @ 01] the reason nobody saw\nConversion failed!\n",
                          encoding="utf-8")
     r = E.watch(p.folder)
-    assert r["state"] == "progress" and "sent again" in r["text"]     # the piece went again by itself
+    assert r["state"] == "failed" and "press Topaz again" in r["why"]  # 21 Dec: not sent again by itself
+    assert E.waiting_pieces(enh) == []
     kept = (p.folder / "logs" / E.FAILURE_LOG).read_text(encoding="utf-8")
     assert "the reason nobody saw" in kept and "code 69" in kept
     assert not nm.failed.exists()
 
 
-def test_a_failed_piece_that_could_not_be_sent_again_then_is_sent_by_the_round_later(tmp_path, monkeypatch):
+def test_a_failed_piece_is_never_sent_by_the_round(tmp_path, monkeypatch):
+    """21 Dec (your call): one Topaz run per video -- the round over the projects sends nothing."""
     import contextlib
     from mr_app.core import enhance as E
     p, enh = _done_edit(tmp_path, monkeypatch, "failed", "Topaz could not enhance it: Topaz stopped (code 69)")
@@ -259,19 +261,12 @@ def test_a_failed_piece_that_could_not_be_sent_again_then_is_sent_by_the_round_l
     def busy():
         entered.append(1)
         yield
-    out = E.sweep([p.folder.parent], busy=busy)
-    assert out == [f"{p.folder.name}: sent to Topaz again"] and entered == [1]
-    rec = PJ.load(p.folder).data["enhance"]
-    assert rec["state"] == "sent" and rec["redos"] == 1 and len(E.waiting_pieces(enh)) == 1
-    entered.clear()
-    assert E.sweep([p.folder.parent], busy=busy) == [] and entered == []     # nothing to do: not counted as work
+    assert E.sweep([p.folder.parent], busy=busy) == [] and entered == [] and E.waiting_pieces(enh) == []
 
 
-def test_a_piece_tried_three_times_or_skipped_on_purpose_is_not_sent_again(tmp_path, monkeypatch):
+def test_a_piece_never_sent_is_not_sent_by_the_round_either(tmp_path, monkeypatch):
     from mr_app.core import enhance as E
-    p, enh = _done_edit(tmp_path / "a", monkeypatch, "failed", "Topaz could not enhance it: x", redos=ES.MAX_REDOS)
-    assert E.sweep([p.folder.parent]) == [] and E.waiting_pieces(enh) == []
-    p, enh = _done_edit(tmp_path / "b", monkeypatch, "skipped", "sending to Topaz is off in Settings")
+    p, enh = _done_edit(tmp_path / "b", monkeypatch, "skipped", "[WinError 1909] the account is locked out")
     assert E.sweep([p.folder.parent]) == [] and E.waiting_pieces(enh) == []
 
 
