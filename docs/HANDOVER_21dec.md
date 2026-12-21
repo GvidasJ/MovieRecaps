@@ -146,6 +146,54 @@ For Gvidas. All 5 jobs are done, tested, committed and pushed (branch `claude/ne
 - Tests run: no_window, single, core, crash_log, match_cuts test_cli; restart, rows_keep_run18, no_topaz (both),
   pause_night15, queue_day12, queue_ui, one_at_a_time, newvideo_ui, captions_missing -- all passed.
 
+## Fourth part (one hour): the window never freezes, the row shows the real step, Topaz is safe
+
+### 1. The window never freezes
+- **A watchdog** now runs in the app. The window's thread "beats" every 0.2 s; a background thread watches it. When
+  the window does not answer for **more than 1 second**, the app writes into **crash.log**
+  (`%APPDATA%\MovieRecaps\crash.log`) how long it hung and **exactly where it was** (the code it was running most
+  of that time, and where it started). So the next "Not responding" tells us its cause. Send me crash.log after one.
+- Fixed now: the New video rows' Topaz look read every row's project.json **on the window's thread** every few
+  seconds (slow when the network is slow). That reading is in the background now.
+- I looked through the rest (the Enhance page, the rows, the main window's timers): their disk and network reads
+  were already in the background. The watchdog will find any that are left.
+- Test with a **fake slow network folder** (every read of it waits 5 s): the window answered at once and read
+  nothing of that folder itself. And a test where the window is blocked 1.6 s on purpose: crash.log names the
+  function.
+- Files: `core/watchdog.py` (new), `app.py`, `tools/download_tool.py`. Tests: `test_window_free_21dec.py`.
+
+### 2. The row shows the real step
+- Why it said "Writing the report" for 20 minutes: after the report the tool still keeps only the movie's piece, and
+  then the app cuts the Topaz piece, joins clips, makes the zip. None of these said anything, so the row kept the
+  last text.
+- Now the row shows: **"Tidying the RAW files"**, **"Putting the edit on the whole movie"**, **"Keeping only the
+  scene"** (in the tool), then **"Joining the clips of one take"**, **"Cutting the piece for Topaz -- 120 MB"** (the
+  MB grow every 2 s while it is cut), **"Putting the enhanced picture in"**, **"Keeping only the scene"**,
+  **"Making the zip"** (in the app).
+- The Premiere project is built inside the zip step (its own thread, after the row is finished) -- it does not say
+  its own name on the edit row yet.
+- Files: `match_cuts/pipeline.py`, `match_cuts/stage_names.py`, `core/flow.py`, `core/enhance_swap.py`,
+  `tools/match_cuts_tool.py`. Tests: `test_row_step_21dec.py` (3).
+
+### 3. Topaz on the laptop is safe
+- **Never during an edit:** before, Topaz waited only for the queue's own edit. Now it waits for **any** edit on
+  this computer: every running Match cuts process counts (a Just cuts run, a compilation part, one started by hand).
+  The edit still waits for Topaz, as before.
+- **After a Topaz crash** (code 3221225477 or any crash): the next try of that piece, and the next piece, wait until
+  the graphics card is free -- asked from **nvidia-smi**: no other program using 500 MB or more of it, and at least
+  70 % of its memory free. At most 20 minutes; then it goes on and says so.
+- **"Topaz again" while the Enhance folder was offline:** before, it was retried only for edits from the last 3 days,
+  every 30 minutes. Now a "Topaz again" that could not send its piece is sent by itself **as soon as the folder
+  answers again** (looked at every 2 minutes), however old the edit is.
+- Files: `core/gpu_turn.py` (new), `core/enhance.py`. Tests: `test_topaz_safe_21dec.py` (6).
+- Not done: the compilation's own Topaz run (it runs Topaz itself, not through the worker) is not seen by the queue's
+  "wait for Topaz" -- a queue edit could start while a compilation's Topaz runs. Rare (you start compilations by hand).
+
+### Tests run (only for what changed)
+window_free, enhance_run20, no_topaz (both), restart, single, newvideo_ui; row_step, flow, console_night15, core,
+queue_ui, cover_all, small_piece, match_cuts night6; topaz_safe, topaz_18nov, topaz_resume, retry, parts_failed,
+piece_not_moved -- all passed.
+
 ## Rules kept
 Nothing of yours was deleted or changed: no project, video, zip or .prproj touched. I only read the Patrick Jane and
 Frank projects' logs. All tests ran on temp folders. No API keys written, no logins.
