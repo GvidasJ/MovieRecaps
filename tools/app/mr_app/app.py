@@ -114,6 +114,11 @@ def main(argv: list[str] | None = None) -> int:
     win.show()
     if "--screenshot" not in argv:
         win._single_server = single.serve(win)
+        try:                                 # 21 Dec: any block of the window's thread over 1 s -> crash.log
+            from .core import watchdog
+            win._watchdog = watchdog.start(win)
+        except Exception:  # noqa: BLE001 - never a crash at the start
+            pass
     if "--tab" in argv:                     # open on that tab (download, convert, template, match_cuts)
         win.select(argv[argv.index("--tab") + 1])
     if "--screenshot" in argv:               # (tests: a picture of the window, then quit)

@@ -2477,18 +2477,23 @@ class DownloadPage(QWidget):
         now = time.monotonic()
         if getattr(self, "_enhance_busy", False) or now - getattr(self, "_enhance_wanted", 0.0) < ENHANCE_POLL_S:
             return
-        rows = [(it.id, it.project) for it in self.items if it.enhance and it.project is not None and
-                ((it.steps.get("enhance") or Step()).state == S_RUN or _with_topaz(it.project))]
+        # 21 Dec (the window never freezes): no project.json read here any more -- every row that may have a piece is
+        # handed to the background, which reads project.json there (_with_topaz) and watches only those with Topaz
+        running = [(it.id, it.project) for it in self.items if it.enhance and it.project is not None and
+                   (it.steps.get("enhance") or Step()).state == S_RUN]
+        maybe = [(it.id, it.project) for it in self.items if it.enhance and it.project is not None and
+                 (it.steps.get("enhance") or Step()).state != S_RUN]
         from ..core.enhance import is_late
         late = [(it.id, it.project) for it in self.items if it.enhance and it.project is not None and
                 (it.steps.get("enhance") or Step()).state == S_NOTE and not it.enhance_late and
                 is_late((it.steps.get("enhance") or Step()).text)]          # (a late piece: its button)
-        if not rows and not late:
+        if not running and not maybe and not late:
             return
         self._enhance_busy, self._enhance_wanted = True, now
 
         def work():
             from ..core import enhance as E
+            rows = running + [(iid, f) for iid, f in maybe if _with_topaz(f)]
             return {iid: E.watch(folder) for iid, folder in rows + late}
 
         def done(res) -> None:
