@@ -21,6 +21,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / "match_cuts"))
+from match_cuts import no_window  # noqa: E402 - 21 Dec: every child process hidden (stdlib only: works before pip)
+
+no_window.install()
 
 
 def pip(args: list, label: str) -> bool:

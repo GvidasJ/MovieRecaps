@@ -17,6 +17,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "match_cuts"))
+from match_cuts import no_window  # noqa: E402 - 21 Dec: every child process hidden
+
+no_window.install()
+
 W, H, FPS = 1080, 1920, 24
 BAND_Y, BAND_H = 508, 924
 HEADLINE = "Scenes that made us laugh the hardest"

@@ -48,6 +48,28 @@ def _crash_log() -> None:
     atexit.register(lambda: hook("the app closed normally", ""))
 
 
+def _restart_without_console(argv: list[str]) -> bool:
+    """21 Dec: started with the console python.exe (a hand-made shortcut, a double-click on the wrong file): the app
+    starts again with pythonw.exe (no console) and this one ends. True when it did. Never in tests or --screenshot."""
+    import os
+    import subprocess
+    from pathlib import Path
+    if (sys.platform != "win32" or "pytest" in sys.modules or "--screenshot" in argv or "--shortcut" in argv
+            or os.environ.get("MOVIERECAPS_NO_RELAUNCH")):
+        return False
+    exe = Path(sys.executable)
+    if exe.name.lower() != "python.exe" or not (exe.parent / "pythonw.exe").is_file():
+        return False
+    try:
+        from .core import paths
+        subprocess.Popen([str(exe.parent / "pythonw.exe"), str(paths.LAUNCHER), *argv],
+                         env=dict(os.environ, MOVIERECAPS_NO_RELAUNCH="1"),
+                         creationflags=0x00000008 | 0x00000200)          # DETACHED_PROCESS | NEW_PROCESS_GROUP
+        return True
+    except Exception:  # noqa: BLE001 - then it runs as it is
+        return False
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     _crash_log()
@@ -55,6 +77,8 @@ def main(argv: list[str] | None = None) -> int:
         from .core import shortcut
         p = shortcut.make()
         print(f"desktop shortcut: {p}")
+        return 0
+    if _restart_without_console(argv):       # 21 Dec: the app never runs with a console window
         return 0
     # 21 Dec: one app per computer (every copy ran the queue and Topaz). A second start brings the open window to the
     # front and exits. (--screenshot: the tests' picture of the window, not a real start.)
