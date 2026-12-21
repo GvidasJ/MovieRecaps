@@ -119,6 +119,11 @@ def job_from_dict(d: dict) -> Any:
     if state in (J.RUNNING, J.PAUSED):
         if PZ.can_resume(job.run_dir):
             state, res = J.PAUSED, (res if state == J.PAUSED and res else {"label": PZ.LABEL})
+        elif state == J.RUNNING and job.complete:
+            # 21 Dec ("nothing to select again after a restart"): the app was killed while it ran -- it waits first in
+            # the queue and the queue goes on by itself (match_cuts' checkpoints keep the search's finished work)
+            state, res = J.READY, {}
+            job.go_on = True
         else:                            # a run stopped by the close itself: Try again on its row (stopped_by_itself)
             from . import results as R
             state, res = J.DONE, {"label": R.FAIL, "failures": [CLOSED_WHILE_RUNNING], "reason_kind": "app closed",

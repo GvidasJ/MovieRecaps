@@ -35,6 +35,9 @@ ROW_MIME = "application/x-movierecaps-job"
 # background work (never in the window's thread: it would freeze)
 # ---------------------------------------------------------------------------------------------------------------------
 
+RESTART_AFTER_MS = 3000                 # 21 Dec: after a restart, the queue goes on by itself this soon
+
+
 class Worker(QThread):
     """Runs ``fn()`` in the background; ``finished_with(result)`` or ``failed(text)``."""
     finished_with = Signal(object)
@@ -2369,6 +2372,7 @@ class MatchCutsPage(QWidget):
         except Exception:  # noqa: BLE001
             jobs = None
         self._restore_done = True
+        self._start_keeping()
         if jobs is None:
             self._restore_paused()
             return
@@ -2380,6 +2384,33 @@ class MatchCutsPage(QWidget):
         if jobs:
             self._save_paused()
             self.update_counts()
+        if any(getattr(j, "go_on", False) for j in jobs):
+            # 21 Dec ("nothing to select again after a restart"): the app was killed while a video was made -- the
+            # queue goes on by itself (that video runs again first; a paused one stays paused)
+            QTimer.singleShot(RESTART_AFTER_MS, lambda: None if self.running else self.start(confirm=False))
+
+    KEEP_EVERY_MS = 2000
+
+    def _start_keeping(self) -> None:
+        """21 Dec: the queue's rows were written only when the app closed -- a killed app (a crash, the PC off) lost
+        every change since it opened. Now they are written as soon as a row changes (looked at every 2 s)."""
+        if getattr(self, "_keeper", None) is not None:
+            return
+        self._keep_sig = None
+        self._keeper = QTimer(self)
+        self._keeper.timeout.connect(self._keep_if_changed)
+        self._keeper.start(self.KEEP_EVERY_MS)
+
+    def _keep_if_changed(self) -> None:
+        try:
+            sig = tuple((j.id, j.state, str(j.run_dir or ""), str((j.result or {}).get("label") or ""),
+                         str(getattr(j, "paused_step", "") or ""), bool(getattr(j, "resume", False)))
+                        for j in self.jobs)
+        except Exception:  # noqa: BLE001
+            return
+        if sig != self._keep_sig:
+            self._keep_sig = sig
+            self._save_rows()
 
     def _restore_paused(self) -> None:
         """The videos paused before the app was closed: back in the queue, paused."""

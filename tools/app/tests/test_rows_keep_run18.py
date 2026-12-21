@@ -197,11 +197,10 @@ def test_a_queue_row_that_could_not_be_paused_comes_back_failed_with_try_again(q
     try:
         by = {x.name: x for x in q.jobs}
         a = by["video4"]
-        assert a.state == J.DONE and a.result["label"] == "FAIL" and RK.CLOSED_WHILE_RUNNING in a.result["failures"]
+        # 21 Dec (your call: nothing to select again after a restart): it waits first and the queue goes on by
+        # itself -- no Try again to press (was: FAIL with Try again)
+        assert a.state == J.READY and a.go_on and not a.result
         assert (a.mode, a.speed, a.channel, a.title) == (J.THOROUGH, 125.0, CH, HEAD)
-        row = q.rows[a.id]
-        row.refresh()
-        assert row.b_retry.isVisibleTo(row) and row.b_another.isVisibleTo(row)
         assert by["waiting"].state == J.READY                                   # a waiting row waits again
     finally:
         _close(qt, q, dl)

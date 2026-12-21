@@ -167,6 +167,33 @@ def waits_for_pick(it: "Item") -> bool:
     return it.state == SENT and j is not None and J.needs_check(j)
 
 
+def _topaz_from_project(it: "Item") -> None:
+    """21 Dec ("nothing to select again after a restart"): a row that comes back takes its Topaz state from
+    project.json (written at once by every button: No Topaz, Topaz again, the sends) -- a piece with Topaz goes on
+    being watched and taken back by itself, No Topaz stays."""
+    if it.project is None or it.kind == NV.JUST_CUTS:
+        return
+    try:
+        from ..core import projects as PJ
+        rec = PJ.read_json(Path(it.project) / PJ.FILE).get("enhance")
+    except Exception:  # noqa: BLE001
+        return
+    if not isinstance(rec, dict) or not rec:
+        return
+    st = rec.get("state")
+    if st == "off" or rec.get("no_topaz"):
+        it.steps["enhance"] = Step(S_NOTE, 1.0, NO_TOPAZ_TEXT, None)
+        it.enhance = True
+    elif st == "sent":
+        it.steps["enhance"] = Step(S_RUN, (it.steps.get("enhance") or Step()).share or 0.0, "with Topaz", None)
+        it.enhance = True
+    elif st == "skipped" and rec.get("after_edit"):
+        cur = it.steps.get("enhance")
+        if cur is None or cur.text in ("", NO_TOPAZ_TEXT):
+            it.steps["enhance"] = Step(S_NOTE, 1.0, AFTER_EDIT, None)
+        it.enhance = True
+
+
 def captions_redo(it: "Item") -> bool:
     """21 Dec: a finished edit (OK with a note) whose only problem is its missing captions -- Try again makes only
     them (the same run folder goes on)."""
@@ -3014,6 +3041,7 @@ class DownloadPage(QWidget):
                     it.state, it.error, it.failed_step = STOPPED, RK.CLOSED_WHILE_WORKING, "edit"
                     if "edit" in it.steps:
                         it.steps["edit"] = Step(S_WAIT, 0.0, "stopped", None)
+            _topaz_from_project(it)                      # 21 Dec: project.json says how its Topaz stands
             self.items.append(it)
             self.rows[it.id] = VideoRow(self, it)
             n += 1
