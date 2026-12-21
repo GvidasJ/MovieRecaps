@@ -6,8 +6,8 @@ For Gvidas. All 5 jobs are done, tested, committed and pushed (branch `claude/ne
 
 1. **Laptop and PC:** close the app (every open copy of it), `git pull` on the PC, open the app again.
    From now on only one copy can be open.
-2. **Patrick Janes Animal Test In The Mentalist:** this video will not get Topaz now (see job 3). It finishes with the
-   normal picture. That is on purpose.
+2. **Patrick Janes Animal Test In The Mentalist:** after the pull, press **Topaz again** on its row. It now sends a
+   small piece of only the played parts (about 1 minute, not the whole episode -- see "Second half hour" below).
 3. **Franks Biggest Discovery In Its Always Sunny** (captions missing): press Try again once. It made a new run before;
    now a Try again on a video like this makes only the captions (see job 4). Its row may still say FAIL from 20 Dec
    -- the new rule counts for runs that end from now on.
@@ -80,13 +80,37 @@ For Gvidas. All 5 jobs are done, tested, committed and pushed (branch `claude/ne
 - I did NOT run the full suites (too slow on the laptop). Run them on the PC once.
 
 ## What is left
-- **Spread-out edits get no Topaz now.** To enhance a video like Patrick Jane, the app would need to send **several
-  small pieces** (one per group of clips) and put them back together. That is a bigger job for the PC.
 - **Captions-only Try again** reuses Resume. If the caches in `work\cache` were cleaned, the resumed run makes those
   steps again (slower, but the result is the same).
 - I did not try the single-app lock with two real windows on the screen (the tests start a second process and check
   the lock and the "come to the front" message). Try it once: double-click the shortcut twice.
 - The Match cuts tab's own queue rows did not get the captions-only Try again (only the New video row has it).
+
+## Second half hour: spread-out edits get Topaz again
+
+- Before (after job 3): a video whose clips are spread over the episode got no Topaz at all.
+- Now: when the stretch from the first clip to the last is longer than 3 minutes, the app cuts out **only the played
+  parts** (each clip +-1 s, 10 s before the first and after the last, gaps over 2 s left out), joins them into one
+  small piece and sends that. The **3-minute limit counts only that footage**, not the gaps between. If the played
+  parts themselves are over 3 minutes, nothing is sent and the row says so ("the edit plays 3:40 ...").
+- How the picture comes back on the right frame: Topaz enhances each part on its own (as it already did for "only
+  the played parts"), so the enhanced file looks exactly like before. The project remembers the parts as places in the
+  long stretch, and the swap uses that, as before.
+- If Topaz cannot do the parts, it does not fall back to the "whole piece" (a joined piece has no whole); it counts
+  as a failed try and the app tries again (at most 3 times, as before).
+- **Proof on a copy of Patrick Jane** (only its small files copied; its edit read the original RAW, nothing of yours
+  was written): the clips are spread over **30.8 min** of the episode. The piece became **3 parts, 60 s, 232 MB**
+  (before: the whole episode, over 5 GB). Then I ran the app's Topaz worker on it in its test mode (a plain ffmpeg
+  upscale in place of real Topaz, so the frames can be checked in seconds), took it back and swapped it in:
+  **15 of 15 clips play the enhanced picture, 0 left on the normal RAW**, and the swap's own frame check found each
+  clip's frame with a match of 1.00 (half a second off gives a lower match, so it is the right frame). I deleted the
+  copy afterwards.
+- Files: `core/enhance.py` (`make_joined_piece`; the worker never falls back to the whole piece for a joined one),
+  `core/enhance_swap.py` (`_joined_plan`, `_send_joined`; `play_ranges` takes `max_ranges`, a joined piece may have up
+  to 200 parts).
+- Tests: `test_small_piece_21dec.py` (6, one cuts a real small video). The Topaz tests (cover_all, retry, topaz,
+  parts, parts_failed, parts_seek, enhance_run20, compilation_5dec, swap_ends, no_topaz) -- 107 passed.
+- Not proven with the **real** Topaz (it would take too long on the laptop). The first real one: watch its row.
 
 ## Rules kept
 Nothing of yours was deleted or changed: no project, video, zip or .prproj touched. I only read the Patrick Jane and
